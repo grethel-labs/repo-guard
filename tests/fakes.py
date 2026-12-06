@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -47,6 +47,9 @@ class FakePlatform:
         self.merge_answers: list[MergeResult] = []
         self.created: list[tuple[str, str, str]] = []
         self.down = False
+        self.clone_url = f"https://git.example/{full_name}.git"
+        self.git_credential = Credential("repo-guard", "one-repository-token")
+        self.branch_head: Callable[[str], str] | None = None  # follow a real git server
 
     def __call__(self, *_args: Any, **_kwargs: Any) -> FakePlatform:
         return self
@@ -93,7 +96,7 @@ class FakePlatform:
     async def repository(self) -> RepositoryInfo:
         self._check()
         url = f"https://git.example/{self.full_name}"
-        return RepositoryInfo(self.full_name, "main", url + ".git", url, False)
+        return RepositoryInfo(self.full_name, "main", self.clone_url, url, False)
 
     async def open_changes(self, prefix: str) -> list[PullRequest]:
         self._check()
@@ -105,6 +108,9 @@ class FakePlatform:
 
     async def pull_request(self, number: int) -> PullRequest:
         self._check()
+        pull = self.pulls[number]
+        if self.branch_head and pull.state is PrState.OPEN:
+            self.push(number, self.branch_head(pull.branch))
         return self.pulls[number]
 
     async def ci_status(self, sha: str) -> CiStatus:
@@ -151,7 +157,7 @@ class FakePlatform:
         return PullRequest(number, title, body, url, head, base, "revert-sha", PrState.OPEN)
 
     async def credential(self) -> Credential:
-        return Credential("repo-guard", "one-repository-token")
+        return self.git_credential
 
     async def aclose(self) -> None:
         return None

@@ -536,3 +536,45 @@ async def test_a_pull_request_closed_by_a_person_ends_the_change(world: World) -
 
     assert world.change().state is ChangeState.CLOSED
     assert world.change().id == change.id
+
+
+async def test_a_platform_that_is_slow_to_show_an_agents_push_does_not_restart_the_work(
+    world: World,
+) -> None:
+    world.policy(require_ci="never", review="none")
+    await world.scanned()
+    job, _ = await world.claim(JobKind.AGENT)
+
+    # The agent pushed sha-2, but the platform still answers with sha-1.
+    await world.done(
+        job, sha="sha-1", new_sha="sha-2", summary="Added.", written=["test/a.js"], check=PASSED
+    )
+
+    change = world.change()
+    assert (change.head_sha, change.tester_done) == ("sha-2", True)
+    assert change.reason == "the platform has not shown the agent's push"
+    assert world.store.claim(1) is None
+
+    world.platform.push(1, "sha-2")
+    world.clock.advance(minutes=6)
+    await world.pipeline.tick()
+    assert world.platform.merged == [(1, "sha-2", "squash")]
+
+
+async def test_a_branch_moved_back_by_someone_is_noticed_after_the_grace_time(
+    world: World,
+) -> None:
+    world.policy(require_ci="never", review="none")
+    await world.scanned()
+    job, _ = await world.claim(JobKind.AGENT)
+    await world.done(
+        job, sha="sha-1", new_sha="sha-2", summary="Added.", written=["test/a.js"], check=PASSED
+    )
+
+    world.clock.advance(minutes=6)
+    await world.pipeline.tick()
+
+    change = world.change()
+    assert (change.head_sha, change.tester_done) == ("sha-1", False)
+    job, order = await world.claim(JobKind.AGENT)
+    assert (order.body["role"], order.body["sha"]) == ("tester", "sha-1")

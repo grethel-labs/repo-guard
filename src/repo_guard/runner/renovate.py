@@ -1,0 +1,98 @@
+"""Running Renovate, the program that finds updates and writes the pull requests.
+
+Renovate is a separate program with its own licence (AGPL-3.0). repo-guard starts
+it unchanged, gives it a configuration file and reads the report it writes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from repo_guard.wire import GitCredential, RenovateBody
+
+RENOVATE_SECONDS = 45 * 60
+
+
+class RenovateError(Exception):
+    """Renovate did not run to the end, or left no report."""
+
+
+async def run_renovate(
+    command: Sequence[str],
+    body: RenovateBody,
+    credential: GitCredential,
+    work: Path,
+    *,
+    ca_file: Path | None = None,
+    on_output: Callable[[str], None] | None = None,
+    seconds: int = RENOVATE_SECONDS,
+) -> dict[str, Any]:
+    """Runs Renovate once and returns its report.
+
+    ``work`` is an empty directory that the command can read and write. The token is
+    given in the environment, not in the configuration file.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    report = work / "report.json"
+    config = {**body.config, "reportPath": str(report)}
+    config_file = work / "config.json"
+    config_file.write_text(json.dumps(config))
+    environment = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(work / "home"),
+        "RENOVATE_CONFIG_FILE": str(config_file),
+        "RENOVATE_BASE_DIR": str(work / "base"),
+        "RENOVATE_TOKEN": credential.token,
+        "LOG_LEVEL": "info",
+    }
+    if body.github_com_token:
+        # Renovate reads release notes and tool versions from github.com; without a
+        # token GitHub limits those requests. Both names are set: the older one is
+        # what earlier Renovate versions read.
+        environment["RENOVATE_GITHUB_COM_TOKEN"] = body.github_com_token
+        environment["GITHUB_COM_TOKEN"] = body.github_com_token
+    if ca_file:
+        environment["NODE_EXTRA_CA_CERTS"] = str(ca_file)
+        environment["GIT_SSL_CAINFO"] = str(ca_file)
+    (work / "home").mkdir(exist_ok=True)
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=work,
+        env=environment,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    assert process.stdout is not None
+    tail: list[str] = []
+
+    async def read() -> None:
+        assert process.stdout is not None
+        async for raw in process.stdout:
+            line = raw.decode(errors="replace")
+            tail.append(line)
+            del tail[:-40]
+            if on_output:
+                on_output(line)
+
+    try:
+        await asyncio.wait_for(asyncio.gather(read(), process.wait()), seconds)
+    except TimeoutError as error:
+        process.kill()
+        await process.wait()
+        raise RenovateError(f"Renovate did not finish in {seconds // 60} minutes") from error
+    if not report.is_file():
+        last = "".join(tail).strip()[-1500:]
+        raise RenovateError(f"Renovate (exit {process.returncode}) left no report: {last}")
+    try:
+        data = json.loads(report.read_text())
+    except ValueError as error:
+        raise RenovateError("Renovate's report is not JSON") from error
+    if not isinstance(data, dict):
+        raise RenovateError("Renovate's report is not an object")
+    return data

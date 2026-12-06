@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any, Literal
@@ -39,6 +40,13 @@ CI_FILE_PATTERNS = (
     ".gitlab/renovate.json",
     ".gitlab/renovate.json5",
 )
+
+
+def has_pipeline(paths: Iterable[str]) -> bool:
+    """Whether a repository with these files has a pipeline of its own."""
+    return any(
+        is_ci_file(path) and "renovate" not in path.rsplit("/", 1)[-1].lower() for path in paths
+    )
 
 
 def is_ci_file(path: str) -> bool:

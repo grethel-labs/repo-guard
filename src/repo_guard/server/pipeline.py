@@ -86,9 +86,11 @@ OWN_TESTS = "own_tests"
 FIXER = "fixer"
 AGENT_ERROR = "agent_error"
 COMMENT = "comment"
+PUSHED = "pushed"
 REVIEW = "review:"
 REVERT_PREFIX = BRANCH_PREFIX + "revert-"
 CONFLICT_GRACE = timedelta(minutes=2)
+PUSH_GRACE = timedelta(minutes=5)
 MAX_FACT_LOG_CHARS = 20_000
 MAX_STEPS_PER_ADVANCE = 8
 OPEN_STATES = (
@@ -381,6 +383,7 @@ class Pipeline:
                 head_sha=head,
             )
             self._store.update_change(change.id, agent_commits=True)
+            self._store.set_fact(change.id, head, PUSHED, "agent", {"previous": sha})
         if role is AgentRole.TESTER:
             self._store.update_change(change.id, tester_done=True)
         else:
@@ -482,11 +485,14 @@ class Pipeline:
     async def _step(self, platform: Platform, repository: Repository, change: Change) -> bool:
         """One round of look, decide, act. Returns whether another round makes sense."""
         pull_request = await platform.pull_request(change.number)
+        now = self._state.clock()
+        if self._push_not_shown(change, pull_request):
+            self._set(change, ChangeState.WAITING, "the platform has not shown the agent's push")
+            return False
         change = self._record(repository, pull_request)
         if pull_request.state is not PrState.OPEN:
             self._finish(change, pull_request)
             return False
-        now = self._state.clock()
         if pull_request.conflicted and now - change.head_since < CONFLICT_GRACE:
             self._set(change, ChangeState.WAITING, "the platform is still checking the branch")
             return False
@@ -757,6 +763,19 @@ class Pipeline:
             assert moved is not None
             return moved
         return change
+
+    def _push_not_shown(self, change: Change, pull_request: PullRequest) -> bool:
+        """Whether the platform still names the commit from before an agent's push.
+
+        Platforms take a moment to show a push. Without this, the old head would
+        look like a move back, and the work would start over.
+        """
+        if pull_request.head_sha == change.head_sha:
+            return False
+        pushed = self._store.facts(change.id, change.head_sha).get(PUSHED)
+        if pushed is None or pushed.detail.get("previous") != pull_request.head_sha:
+            return False
+        return self._state.clock() - change.head_since < PUSH_GRACE
 
     def _set(self, change: Change, state: ChangeState, reason: str) -> None:
         if (change.state, change.reason) == (state, reason):

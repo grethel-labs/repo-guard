@@ -40,6 +40,8 @@ path = "src/repo_guard/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/repo_guard"]
+# The built web app is not in Git; the wheel carries it.
+artifacts = ["src/repo_guard/server/static/**"]
 
 [tool.uv]
 # Only releases that have been public for at least two weeks are resolved.

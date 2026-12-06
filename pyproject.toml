@@ -23,6 +23,7 @@ Repository = "https://github.com/grethel-labs/repo-guard"
 dev = [
     "mypy>=1.15",
     "pytest>=8.3",
+    "pytest-asyncio>=0.25",
     "pyyaml>=6.0",
     "ruff>=0.9",
     "types-pyyaml>=6.0",
@@ -75,6 +76,8 @@ explicit_package_bases = true
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["podman: needs a working rootless Podman and network to pull images"]
 filterwarnings = [
     "error",

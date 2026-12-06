@@ -67,6 +67,7 @@ class CheckState(StrEnum):
     NONE = "none"
     PASSED = "passed"
     FAILED = "failed"
+    ERROR = "error"  # the tests could not be run at all; nothing is known about the code
 
 
 class CiState(StrEnum):

@@ -743,6 +743,10 @@ class Store:
             (change_id, sha, kind, status, json.dumps(detail), self._now()),
         )
 
+    def clear_facts(self, change_id: int, sha: str) -> None:
+        """Forgets what is known about one commit, so that it is established again."""
+        self._db.execute("DELETE FROM facts WHERE change_id = ? AND sha = ?", (change_id, sha))
+
     def facts(self, change_id: int, sha: str) -> dict[str, Fact]:
         """The facts of one commit of a change, by kind."""
         rows = self._db.execute(

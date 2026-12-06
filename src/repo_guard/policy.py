@@ -68,6 +68,7 @@ class Policy(BaseModel):
         ReviewerRole.SCOPE,
     )
     max_rounds: int = Field(default=3, ge=0, le=10)
+    own_tests: Literal["required", "off"] = "required"
     write_tests: bool = True
     require_ci: Literal["always", "when-present", "never"] = "when-present"
     ci_files: Literal["human", "auto"] = "human"

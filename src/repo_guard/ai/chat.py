@@ -80,6 +80,8 @@ class ChatReply(_Frozen):
 class ChatModel(Protocol):
     async def complete(self, request: ChatRequest) -> ChatReply: ...
 
+    async def aclose(self) -> None: ...
+
 
 def user(text: str) -> Message:
     return Message(role=Role.USER, text=text)

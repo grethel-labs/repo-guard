@@ -30,6 +30,9 @@ class ScriptedModel:
         self.requests.append(request)
         return self._replies.pop(0)
 
+    async def aclose(self) -> None:
+        self.closed = True
+
     def results(self, turn: int) -> list[tuple[str, bool]]:
         """The tool results the model was sent before its request number ``turn``."""
         message = self.requests[turn].messages[-1]

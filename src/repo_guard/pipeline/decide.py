@@ -37,6 +37,8 @@ class Snapshot:
     tester_done: bool = False
     own_tests: CheckState = CheckState.NONE
     own_tests_log: str = ""
+    agent_failed: str = ""  # an agent's job for this commit ended in an error
+    fixer_stuck: str = ""  # the fixer's words when it changed nothing for this commit
     ci_required: bool = False
     ci: CiState = CiState.NONE
     ci_summary: str = ""
@@ -101,15 +103,19 @@ def decide(s: Snapshot) -> Action:
         if s.agent_commits:
             return AskHuman("the branch conflicts with its base and carries agent commits")
         return Wait("Renovate rebases the branch at the next scan")
-    if s.policy.write_tests and not s.tester_done:
-        if AgentRole.TESTER not in s.models:
-            return AskHuman("no model is set for the tester")
-        return RunTester()
-
-    if s.own_tests is CheckState.NONE:
-        return RunVerify()
-    if s.own_tests is CheckState.FAILED:
-        return _fix(s, "own tests", s.own_tests_log)
+    if s.agent_failed:
+        return AskHuman(s.agent_failed)
+    if s.policy.own_tests == "required":
+        if s.policy.write_tests and not s.tester_done:
+            if AgentRole.TESTER not in s.models:
+                return AskHuman("no model is set for the tester")
+            return RunTester()
+        if s.own_tests is CheckState.NONE:
+            return RunVerify()
+        if s.own_tests is CheckState.ERROR:
+            return AskHuman(f"own tests could not run: {s.own_tests_log}")
+        if s.own_tests is CheckState.FAILED:
+            return _fix(s, "own tests", s.own_tests_log)
 
     if s.ci_required:
         if s.ci is CiState.FAILURE:
@@ -157,6 +163,8 @@ def _reviews(s: Snapshot) -> Action | None:
 
 
 def _fix(s: Snapshot, cause: str, feedback: str) -> Action:
+    if s.fixer_stuck:
+        return AskHuman(f"{cause} failed and the fixer could not repair it: {s.fixer_stuck}")
     if s.rounds >= s.policy.max_rounds:
         return AskHuman(f"{cause} still not green after {s.rounds} rounds")
     if AgentRole.FIXER not in s.models:

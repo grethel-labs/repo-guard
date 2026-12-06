@@ -192,3 +192,35 @@ def test_a_refused_merge_is_not_tried_again() -> None:
     action = decide(replace(GREEN, merge_refused="required reviews are missing"))
     assert isinstance(action, AskHuman)
     assert "required reviews" in action.reason
+
+
+def test_own_tests_that_could_not_run_are_never_a_pass() -> None:
+    broken = replace(GREEN, own_tests=CheckState.ERROR, own_tests_log="no test command is set")
+
+    assert decide(broken) == AskHuman("own tests could not run: no test command is set")
+
+
+def test_with_own_tests_off_neither_tester_nor_checks_run() -> None:
+    off = replace(
+        GREEN,
+        policy=Policy(own_tests="off"),
+        tester_done=False,
+        own_tests=CheckState.NONE,
+    )
+
+    assert decide(off) == Merge("abc")
+
+
+def test_a_fixer_that_changed_nothing_hands_over_to_a_person() -> None:
+    stuck = replace(GREEN, own_tests=CheckState.FAILED, fixer_stuck="The API was removed.")
+
+    action = decide(stuck)
+
+    assert isinstance(action, AskHuman)
+    assert "the fixer could not repair it: The API was removed." in action.reason
+
+
+def test_a_failed_agent_job_hands_over_to_a_person() -> None:
+    failed = replace(GREEN, tester_done=False, agent_failed="the tester failed: no answer")
+
+    assert decide(failed) == AskHuman("the tester failed: no answer")

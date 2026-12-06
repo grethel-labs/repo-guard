@@ -138,7 +138,7 @@ async def test_a_revert_undoes_one_commit_on_a_new_branch(
     assert await git.push("repo-guard/revert-1") is True
 
     assert server.show("demo", "repo-guard/revert-1", "index.js") == "module.exports = 1;"
-    assert server.log("demo", "repo-guard/revert-1", "%s")[0] == 'Revert "Update lodash"'
+    assert server.log("demo", "repo-guard/revert-1", "%s")[0] == 'Revert "Update lodash (#1)"'
     assert server.head("demo", "main") == bad
 
 

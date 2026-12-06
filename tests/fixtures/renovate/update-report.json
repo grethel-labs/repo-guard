@@ -1,0 +1,156 @@
+{
+ "problems": [],
+ "repositories": {
+  "guard/demo": {
+   "problems": [
+    {
+     "name": "renovate",
+     "level": 40,
+     "logContext": "90517da0-f771-4a9b-962c-05f47d04dee2",
+     "branch": "repo-guard/lodash-4.x",
+     "documentationUrl": "https://docs.renovatebot.com/getting-started/running/#githubcom-token-for-changelogs-and-tools",
+     "msg": "Rate limit exceeded for api.github.com, as no hostRules set for this host. Please set a GITHUB_COM_TOKEN"
+    },
+    {
+     "name": "renovate",
+     "level": 40,
+     "logContext": "90517da0-f771-4a9b-962c-05f47d04dee2",
+     "branch": "repo-guard/lodash-4.x",
+     "toolConfig": {
+      "datasource": "github-releases",
+      "packageName": "containerbase/node-prebuild",
+      "versioning": "node"
+     },
+     "msg": "No tool releases found."
+    },
+    {
+     "name": "renovate",
+     "level": 40,
+     "logContext": "90517da0-f771-4a9b-962c-05f47d04dee2",
+     "branch": "repo-guard/lodash-4.x",
+     "manager": "npm",
+     "packageName": "lodash",
+     "sourceUrl": "https://github.com/lodash/lodash",
+     "msg": "No github.com token has been configured. Skipping release notes retrieval"
+    },
+    {
+     "name": "renovate",
+     "level": 40,
+     "logContext": "90517da0-f771-4a9b-962c-05f47d04dee2",
+     "branch": "repo-guard/lodash-4.x",
+     "artifactErrors": [
+      {
+       "fileName": "package-lock.json"
+      }
+     ],
+     "msg": "artifactErrors"
+    }
+   ],
+   "branches": [
+    {
+     "baseBranch": "main",
+     "branchName": "repo-guard/lodash-4.x",
+     "prNo": 1,
+     "prTitle": "Update dependency lodash to v4.18.1",
+     "result": "pr-created",
+     "upgrades": [
+      {
+       "datasource": "npm",
+       "depName": "lodash",
+       "displayPending": "",
+       "fixedVersion": "4.17.20",
+       "currentVersion": "4.17.20",
+       "currentValue": "4.17.20",
+       "newValue": "4.18.1",
+       "newVersion": "4.18.1",
+       "newDigest": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==",
+       "packageFile": "package.json",
+       "updateType": "minor",
+       "packageName": "lodash"
+      }
+     ]
+    }
+   ],
+   "packageFiles": {
+    "npm": [
+     {
+      "deps": [
+       {
+        "depType": "dependencies",
+        "depName": "lodash",
+        "currentValue": "4.17.20",
+        "datasource": "npm",
+        "prettyDepType": "dependency",
+        "lockedVersion": "4.17.20",
+        "packageName": "lodash",
+        "updates": [
+         {
+          "bucket": "non-major",
+          "newVersion": "4.18.1",
+          "newValue": "4.18.1",
+          "hasAttestation": false,
+          "downloadUrl": "https://registry.npmjs.org/lodash/-/lodash-4.18.1.tgz",
+          "newDigest": "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==",
+          "releaseTimestamp": "2026-04-01T21:01:20.458Z",
+          "newVersionAgeInDays": 249,
+          "newMajor": 4,
+          "newMinor": 18,
+          "newPatch": 1,
+          "updateType": "minor",
+          "isBreaking": false,
+          "libYears": 5.633347485603754,
+          "branchName": "repo-guard/lodash-4.x"
+         }
+        ],
+        "versioning": "npm",
+        "warnings": [],
+        "sourceUrl": "https://github.com/lodash/lodash",
+        "registryUrl": "https://registry.npmjs.org",
+        "homepage": "https://lodash.com/",
+        "mostRecentTimestamp": "2026-04-01T21:01:20.458Z",
+        "currentVersion": "4.17.20",
+        "currentVersionTimestamp": "2020-08-13T16:53:54.152Z",
+        "currentVersionAgeInDays": 2306,
+        "isSingleVersion": true,
+        "fixedVersion": "4.17.20"
+       }
+      ],
+      "extractedConstraints": {
+       "npm": ">=7"
+      },
+      "packageFileVersion": "1.0.0",
+      "managerData": {
+       "packageJsonName": "demo",
+       "hasPackageManager": false,
+       "npmLock": "package-lock.json",
+       "yarnZeroInstall": false,
+       "npmrcFileName": null
+      },
+      "skipInstalls": true,
+      "packageFile": "package.json",
+      "lockFiles": [
+       "package-lock.json"
+      ]
+     }
+    ]
+   },
+   "libYearsWithStatus": {
+    "libYears": {
+     "managers": {
+      "npm": 5.633347485603754
+     },
+     "total": 5.633347485603754
+    },
+    "dependencyStatus": {
+     "outdated": 1,
+     "total": 1
+    }
+   },
+   "platform": "forgejo",
+   "defaultBranch": "main",
+   "dependencyDashboardIssue": null,
+   "onboardingPrNumber": null,
+   "status": "onboarded"
+  }
+ }
+}

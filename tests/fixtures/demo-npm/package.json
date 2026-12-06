@@ -1,0 +1,13 @@
+{
+  "name": "demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A small project with one outdated, vulnerable dependency, for repo-guard's live test",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "lodash": "4.17.20"
+  }
+}

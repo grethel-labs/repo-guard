@@ -1,0 +1,8 @@
+repo-guard
+Copyright 2026 the repo-guard authors
+
+The container image contains Renovate (https://github.com/renovatebot/renovate),
+Copyright Mend.io and contributors, licensed under the GNU Affero General Public
+License, version 3. repo-guard starts Renovate as a separate program and does not
+modify it. Its source is at the address above, at the version tag the image names
+(`renovate --version`).

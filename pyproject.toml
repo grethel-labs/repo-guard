@@ -1,0 +1,83 @@
+[project]
+name = "repo-guard"
+description = "Keeps repositories updated and free of known vulnerabilities: Renovate, own tests, review agents, auto-merge by policy"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.13"
+dynamic = ["version"]
+dependencies = [
+    "cryptography>=44",
+    "fastapi>=0.115",
+    "httpx>=0.28",
+    "uvicorn>=0.34",
+]
+
+[project.scripts]
+repo-guard = "repo_guard.cli:main"
+
+[project.urls]
+Repository = "https://github.com/grethel-labs/repo-guard"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15",
+    "pytest>=8.3",
+    "pyyaml>=6.0",
+    "ruff>=0.9",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/repo_guard/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repo_guard"]
+
+[tool.uv]
+# Only releases that have been public for at least two weeks are resolved.
+# Raise this date deliberately when updating dependencies.
+exclude-newer = "2026-11-22T00:00:00Z"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "C4", "SIM", "RUF", "PT", "PL", "N", "A", "T20", "DTZ"]
+ignore = [
+    "PLR2004", # magic values are clearer inline
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915", # the decision function is branchy by nature
+    "S101", # asserts are used in tests and for internal invariants
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLC0415", "T20"]
+"scripts/**" = ["T20", "S"]
+"src/repo_guard/cli.py" = ["T20"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["src", "tests", "scripts"]
+mypy_path = ["src", "tests"]
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-q"
+markers = ["podman: needs a working rootless Podman and network to pull images"]
+filterwarnings = [
+    "error",
+    # The test client of Starlette announces a different HTTP library; httpx is what this project uses.
+    "ignore:Using `httpx` with `starlette.testclient`",
+]

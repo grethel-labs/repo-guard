@@ -1,0 +1,49 @@
+# repo-guard with Podman Compose (or Docker Compose): the server and one runner.
+#
+#   docker compose up -d      # or: podman compose up -d
+#
+# Then open https://localhost:8443. The server makes its own certificate authority at
+# the first start; the browser will warn until you trust ca.pem from the handover
+# volume, or until you put a reverse proxy with a certificate of yours in front
+# (set REPO_GUARD_TLS: "off" for that).
+#
+# The runner starts one Podman container per check inside its own container. That
+# needs the paths under /proc and /sys to be visible, which Podman allows with
+# "unmask=ALL". Nothing else of the host is opened. Only Podman was tried; Docker
+# names the same switch "systempaths=unconfined" and was not tried.
+services:
+  server:
+    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    restart: unless-stopped
+    command: ["server"]
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      REPO_GUARD_HANDOVER: /handover
+      # REPO_GUARD_NAMES: "guard.example.org,192.0.2.10"   # names in the certificate
+      # REPO_GUARD_TLS: "off"                              # behind a TLS proxy
+    volumes:
+      - data:/data
+      - handover:/handover
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+
+  runner:
+    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    restart: unless-stopped
+    command: ["runner", "--server", "https://server:8443", "--handover", "/handover"]
+    depends_on: [server]
+    security_opt: ["unmask=ALL"]
+    devices: ["/dev/fuse"]
+    volumes:
+      - handover:/handover:ro
+      - work:/work
+      - sandboxes:/var/lib/repo-guard/sandboxes
+
+volumes:
+  data:
+  handover:
+  work:
+  sandboxes:

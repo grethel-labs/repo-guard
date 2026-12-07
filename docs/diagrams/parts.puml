@@ -1,0 +1,18 @@
+@startuml
+actor "Operator" as person
+component "server\nweb app, API, keys, decisions,\nreviewers, merge" as server
+database "SQLite\nkeys sealed with AES-GCM" as store
+component "runner\nRenovate, git, agents that\nchange files" as runner
+component "sandbox\nPodman, no network,\none container per check" as sandbox
+cloud "platform\nGitHub, GitLab, Forgejo" as platform
+cloud "OSV API\nosv.dev or advisories" as osv
+cloud "model API\nOpenAI-compatible or Anthropic" as model
+person --> server : HTTPS
+server --> store
+runner --> server : polls for jobs\none repository's credential per job
+runner --> sandbox : installs and tests\nthrough an allowlist proxy
+runner --> platform : Renovate, git push
+server --> platform : pull requests, CI, merge
+server --> osv : vulnerabilities
+server --> model : reviewers, and the runner's\nagents through the server
+@enduml

@@ -1,0 +1,24 @@
+@startuml
+start
+:scan: Renovate lists the dependencies,\nthe OSV API names the vulnerable ones;
+:update: Renovate opens a pull request\nfor each update;
+:tester agent writes tests\nfor what the update touches;
+repeat
+  :own tests in the sandbox;
+  :pipeline of the repository;
+  :reviewers: security, behaviour, scope;
+  if (a gate failed?) then (yes)
+    :fixer agent changes the code\nand pushes a commit;
+  endif
+repeat while (gate failed and rounds left?)
+if (every gate green and\nthe policy allows it?) then (yes)
+  :merge the reviewed commit;
+  :watch the pipeline of the\ndefault branch;
+  if (it fails?) then (yes)
+    :open a revert pull request;
+  endif
+else (no)
+  :wait for a person, with the reason;
+endif
+stop
+@enduml

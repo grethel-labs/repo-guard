@@ -1,0 +1,92 @@
+# OpsTend adapter for repo-guard. See README.md in this directory.
+# Source: https://github.com/grethel-labs/repo-guard (integration/opstend/adapter.yaml)
+id: repo-guard
+name: repo-guard
+version: "0.1.0"
+status: draft
+description: >-
+  Keeps the dependencies of repositories on GitHub, GitLab or Forgejo current and safe:
+  update pull requests, own tests in a sandbox, review agents, auto-merge by policy.
+category: security
+homepage: https://github.com/grethel-labs/repo-guard
+
+services:
+  - name: server
+    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    command: [server]
+    # HTTPS only: the server makes its own authority and certificate at the first start
+    # and keeps them in the data volume.
+    ports:
+      - {container: 8443, exposure: lan}
+    env:
+      - {name: REPO_GUARD_HANDOVER, value: /handover}
+    volumes:
+      - {name: data, path: /data}
+      - {name: handover, path: /handover, backup: false}
+    health: {kind: tcp, port: 8443}
+    cpus: 1
+    memory_mb: 512
+    user: "12021"
+    read_only: true
+  - name: runner
+    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    command: [runner, --server, "https://server:8443", --handover, /handover]
+    env:
+      - {name: REPO_GUARD_HANDOVER, value: /handover}
+    volumes:
+      - {name: handover, path: /handover, backup: false}
+      - {name: work, path: /work, backup: false}
+      - {name: sandboxes, path: /var/lib/repo-guard/sandboxes, backup: false}
+    cpus: 4
+    memory_mb: 4096
+    user: "12021"
+    depends_on: [server]
+
+settings:
+  - name: names
+    label: Address or name clients use
+    type: string
+    env: REPO_GUARD_NAMES
+    service: server
+    help: >-
+      Goes into the TLS certificate, for example the host's address. Several are
+      separated by commas.
+
+resources: {cpus: 5, memory_mb: 4608, storage_gb: 20}
+
+network:
+  # The hosts depend on the repositories: the platforms, the package registries, the
+  # OSV API and the model API. They are set in the web app, not here.
+  egress: internet
+
+tests:
+  - name: The HTTPS port accepts connections
+    service: server
+    port: 8443
+    path: tcp
+
+actions:
+  - id: version
+    label: Show the version
+    help: Prints the version of the programs in the image.
+    service: server
+    command: [repo-guard, version]
+
+backup_paths: []
+update: minor
+architectures: [amd64, arm64]
+notes:
+  - >-
+    A draft that was checked against the adapter schema only; OpsTend has not run it.
+  - >-
+    The runner starts sandboxes with Podman inside its container. That needs the paths
+    under /proc and /sys unmasked (Podman: unmask=ALL) and /dev/fuse. The adapter format
+    has no way yet to ask for either, so the runner of this adapter cannot start a
+    sandbox until it has.
+  - >-
+    Open https://HOST:8443, make the first account, then add connections, a model and
+    repositories in the web app. The authority's certificate is ca.pem in the volume
+    "handover" of the server.
+  - >-
+    The image is published with the first release; until then the image reference does
+    not resolve.

@@ -16,6 +16,7 @@ from repo_guard.server.tls import ensure_certificate
 def _handshake(certificate: Path, key: Path, ca: Path, name: str) -> str:
     """Opens one TLS connection to a local server and returns the protocol version."""
     served = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    served.minimum_version = ssl.TLSVersion.TLSv1_2
     served.load_cert_chain(certificate, key)
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
@@ -32,6 +33,7 @@ def _handshake(certificate: Path, key: Path, ca: Path, name: str) -> str:
     thread.start()
     # The default context is the strict one that httpx uses in the runner.
     context = ssl.create_default_context(cafile=str(ca))
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         with (
             socket.create_connection(("127.0.0.1", port), timeout=5) as plain,

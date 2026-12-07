@@ -7,8 +7,8 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from fake_http import FakeHttp
 
+from fake_http import FakeHttp
 from repo_guard.domain import CiState, PrState
 from repo_guard.platforms.base import PlatformError
 from repo_guard.platforms.github import AppAuth, GitHub

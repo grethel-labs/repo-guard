@@ -269,22 +269,21 @@ class Pipeline:
             self._scan_failed(repository, str(error))
             return
         packages = _inventory(report.packages, result.sbom)
-        note = result.note
+        problem = ""  # an error of this scan; a note about reduced depth is not one
         client = self._state.osv_client()
         try:
             findings = await client.findings(packages)
         except OsvError as error:
-            note = f"the vulnerability lookup failed, earlier findings are kept: {error}"
+            problem = f"the vulnerability lookup failed, earlier findings are kept: {error}"
         else:
             self._store.replace_inventory(repository.id, packages, findings)
+            text = f"{len(packages)} packages, {len(findings)} known vulnerabilities"
             self._store.add_event(
-                repository.id,
-                "scan",
-                f"{len(packages)} packages, {len(findings)} known vulnerabilities",
+                repository.id, "scan", f"{text} ({result.note})" if result.note else text
             )
         finally:
             await client.aclose()
-        self._store.update_repository(repository.id, has_ci=result.has_ci, last_error=note)
+        self._store.update_repository(repository.id, has_ci=result.has_ci, last_error=problem)
         direct = sorted({(package.ecosystem, package.name) for package in report.packages})
         self._store.enqueue(JobKind.UPDATE, repository.id, {"direct": [list(p) for p in direct]})
 

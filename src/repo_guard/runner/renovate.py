@@ -17,6 +17,24 @@ from repo_guard.wire import GitCredential, RenovateBody
 
 RENOVATE_SECONDS = 45 * 60
 
+# What the image Renovate comes in says about itself, and nothing else of the runner's
+# environment: Renovate gets the tools it was built with (RENOVATE_BINARY_SOURCE=global
+# means "they are installed", otherwise it looks them up on github.com) and the setup
+# that puts them on the path.
+IMAGE_SETTINGS = (
+    "RENOVATE_BINARY_SOURCE",
+    "BASH_ENV",
+    "ENV",
+    "CONTAINERBASE",
+    "CONTAINERBASE_ENV",
+    "USER_NAME",
+    "USER_ID",
+    "PRIMARY_GROUP_ID",
+    "USER_HOME",
+    "LANG",
+    "LC_ALL",
+)
+
 
 class RenovateError(Exception):
     """Renovate did not run to the end, or left no report."""
@@ -42,7 +60,8 @@ async def run_renovate(
     config = {**body.config, "reportPath": str(report)}
     config_file = work / "config.json"
     config_file.write_text(json.dumps(config))
-    environment = {
+    environment = {name: os.environ[name] for name in IMAGE_SETTINGS if name in os.environ}
+    environment |= {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(work / "home"),
         "RENOVATE_CONFIG_FILE": str(config_file),

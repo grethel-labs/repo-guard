@@ -133,7 +133,11 @@ async def test_from_scan_to_merge_with_tests_written_by_the_agent(lab: Lab) -> N
     repository = lab.store.repository(lab.repo)
     assert repository is not None
     assert repository.has_ci is True
-    assert "no SBOM tool on this runner" in repository.last_error
+    assert repository.last_error == ""  # the missing tool is a note, not an error
+    scans = [
+        event.text for event in lab.store.events(repository_id=lab.repo) if event.kind == "scan"
+    ]
+    assert any("no SBOM tool on this runner" in text for text in scans)
     assert [package.name for package in lab.store.packages(lab.repo)] == ["lodash"]
 
     # Renovate would now push its branch and open the pull request.

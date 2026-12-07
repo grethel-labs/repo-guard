@@ -14,9 +14,11 @@ from repo_guard.ai.chat import (
     ChatRequest,
     Message,
     ModelError,
+    Problem,
     Role,
     Stop,
     ToolCall,
+    problem_for_status,
 )
 
 _STOPS = {
@@ -72,20 +74,32 @@ class AnthropicChat:
                 tools=tools,
             )
         except anthropic.AuthenticationError as error:
-            raise ModelError("the Claude API did not accept the key") from error
+            raise ModelError(
+                "the Claude API did not accept the key", Problem.KEY_REFUSED
+            ) from error
         except anthropic.NotFoundError as error:
-            raise ModelError(f"the Claude API does not know model {self._model!r}") from error
+            raise ModelError(
+                f"the Claude API does not know model {self._model!r}", Problem.UNKNOWN_MODEL
+            ) from error
         except anthropic.RateLimitError as error:
-            raise ModelError("the Claude API still limits requests after retries") from error
+            raise ModelError(
+                "the Claude API still limits requests after retries", Problem.RATE_LIMITED
+            ) from error
         except anthropic.APIStatusError as error:
             raise ModelError(
-                f"the Claude API answered {error.status_code}: {error.message}"
+                f"the Claude API answered {error.status_code}: {error.message}",
+                problem_for_status(error.status_code),
             ) from error
         except anthropic.APIConnectionError as error:
-            raise ModelError(f"the Claude API did not answer: {error}") from error
+            raise ModelError(
+                f"the Claude API did not answer: {error}", Problem.UNREACHABLE
+            ) from error
         stop = _STOPS.get(response.stop_reason or "")
         if stop is None:
-            raise ModelError(f"the model stopped for an unknown reason: {response.stop_reason}")
+            raise ModelError(
+                f"the model stopped for an unknown reason: {response.stop_reason}",
+                Problem.BAD_ANSWER,
+            )
         blocks = [block.to_dict() for block in response.content]
         return ChatReply(
             message=Message(

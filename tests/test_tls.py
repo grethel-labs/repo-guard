@@ -15,7 +15,7 @@ from repo_guard.server.tls import ensure_certificate
 
 def _handshake(certificate: Path, key: Path, ca: Path, name: str) -> str:
     """Opens one TLS connection to a local server and returns the protocol version."""
-    served = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    served = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     served.load_cert_chain(certificate, key)
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]

@@ -12,7 +12,7 @@ import pytest
 
 from fakes import FakeClock, FakeOsv, FakePlatform
 from repo_guard.agents import prompts
-from repo_guard.ai.chat import ChatRequest, user
+from repo_guard.ai.chat import PROBLEM_TEXT, ChatRequest, ModelError, Problem, user
 from repo_guard.secretbox import SecretBox
 from repo_guard.server.app import create_app
 from repo_guard.server.state import AppState
@@ -178,6 +178,27 @@ async def test_secrets_go_in_and_never_come_back(server: Server, admin: httpx.As
     assert (
         await admin.put("/api/v1/settings/secrets/other", json={"value": "x"})
     ).status_code == 404
+
+
+async def test_a_failed_model_test_names_the_kind_of_failure_and_nothing_the_endpoint_said(
+    server: Server, admin: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_text = "internal-host-7.corp:5432 stack frame at /srv/gateway/app.py"
+
+    def failing(*_args: Any, **_kwargs: Any) -> ScriptedModel:
+        raise ModelError(f"the endpoint said: {secret_text}", Problem.UNREACHABLE)
+
+    server.state.models = failing
+    made = await admin.post(
+        "/api/v1/models",
+        json={"name": "gw", "api": "openai", "base_url": "https://gw/v1", "model": "m"},
+    )
+
+    answer = await admin.post(f"/api/v1/models/{made.json()['id']}/test")
+
+    assert answer.json() == {"ok": False, "detail": PROBLEM_TEXT[Problem.UNREACHABLE]}
+    assert secret_text not in answer.text
+    assert secret_text in caplog.text  # the operator finds the details in the server log
 
 
 async def test_input_that_cannot_work_is_refused_with_a_reason(

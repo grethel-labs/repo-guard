@@ -13,9 +13,11 @@ from repo_guard.ai.chat import (
     ChatRequest,
     Message,
     ModelError,
+    Problem,
     Role,
     Stop,
     ToolCall,
+    problem_for_status,
 )
 
 REQUEST_SECONDS = 600.0
@@ -73,15 +75,20 @@ class OpenAIChat:
         try:
             response = await self._client.post("chat/completions", json=body)
         except httpx.HTTPError as error:
-            raise ModelError(f"the model endpoint did not answer: {error}") from error
+            raise ModelError(
+                f"the model endpoint did not answer: {error}", Problem.UNREACHABLE
+            ) from error
         if response.status_code != httpx.codes.OK:
             raise ModelError(
-                f"the model endpoint answered {response.status_code}: {_reason(response)}"
+                f"the model endpoint answered {response.status_code}: {_reason(response)}",
+                problem_for_status(response.status_code),
             )
         try:
             return _reply(response.json())
         except (ValueError, KeyError, IndexError, TypeError) as error:
-            raise ModelError(f"the model endpoint sent an unreadable answer: {error}") from error
+            raise ModelError(
+                f"the model endpoint sent an unreadable answer: {error}", Problem.BAD_ANSWER
+            ) from error
 
 
 def _messages(request: ChatRequest) -> list[dict[str, Any]]:
@@ -121,7 +128,10 @@ def _reply(data: dict[str, Any]) -> ChatReply:
     calls = tuple(_call(item) for item in raw.get("tool_calls") or ())
     stop = Stop.TOOL_CALLS if calls else _STOPS.get(choice.get("finish_reason") or "stop")
     if stop is None:
-        raise ModelError(f"the model stopped for an unknown reason: {choice.get('finish_reason')}")
+        raise ModelError(
+            f"the model stopped for an unknown reason: {choice.get('finish_reason')}",
+            Problem.BAD_ANSWER,
+        )
     if raw.get("refusal"):
         stop = Stop.REFUSAL
     usage = data.get("usage") or {}

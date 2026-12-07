@@ -15,6 +15,7 @@ from repo_guard.ai.chat import (
     ChatRequest,
     Message,
     ModelError,
+    Problem,
     Role,
     Stop,
     ToolResult,
@@ -284,3 +285,27 @@ def test_factory_refuses_incomplete_endpoints(
 ) -> None:
     with pytest.raises(ModelError, match=expected):
         build_model(api, base_url, model, key=key)
+
+
+@pytest.mark.parametrize(
+    ("status", "problem"),
+    [
+        (401, Problem.KEY_REFUSED),
+        (403, Problem.KEY_REFUSED),
+        (404, Problem.UNKNOWN_MODEL),
+        (429, Problem.RATE_LIMITED),
+        (500, Problem.ENDPOINT_ERROR),
+    ],
+)
+async def test_the_problem_of_a_refused_request_follows_its_status(
+    status: int, problem: Problem
+) -> None:
+    model = OpenAIChat(
+        "https://gw.example/v1", "m", transport=Recorder((status, {"error": "x"})).httpx()
+    )
+
+    with pytest.raises(ModelError) as raised:
+        await model.complete(ChatRequest(system="s", messages=(user("u"),)))
+    await model.aclose()
+
+    assert raised.value.problem is problem

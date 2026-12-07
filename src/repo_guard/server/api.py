@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Annotated, Any, Literal
 
@@ -9,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from repo_guard import __version__
-from repo_guard.ai.chat import ChatRequest, ModelError, user
+from repo_guard.ai.chat import PROBLEM_TEXT, ChatRequest, ModelError, user
 from repo_guard.ai.factory import APIS
 from repo_guard.clock import to_text
 from repo_guard.domain import ChangeState, PlatformKind
@@ -36,6 +37,8 @@ from repo_guard.store import Change, Event, Job, Repository
 from repo_guard.wire import ChecksSpec
 
 public = APIRouter(prefix="/api/v1")
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_caller)])
 
 NO_CONTENT = status.HTTP_204_NO_CONTENT
@@ -352,17 +355,25 @@ async def test_model(state: State, model_id: int) -> dict[str, Any]:
         model = state.models(
             endpoint.api, endpoint.base_url, endpoint.model, key=key, ca_pem=endpoint.ca_pem
         )
-    except (ModelError, SecretError) as error:
-        return {"ok": False, "detail": str(error)}
+    except ModelError as error:
+        return _model_problem(endpoint.id, error)
+    except SecretError:
+        return {"ok": False, "detail": "the stored key could not be opened"}
     try:
         reply = await model.complete(
             ChatRequest(system="Answer in one word.", messages=(user("Say ok."),))
         )
     except ModelError as error:
-        return {"ok": False, "detail": str(error)}
+        return _model_problem(endpoint.id, error)
     finally:
         await model.aclose()
     return {"ok": True, "detail": reply.message.text[:200]}
+
+
+def _model_problem(model_id: int, error: ModelError) -> dict[str, Any]:
+    """Tells the operator the kind of failure; the details go to the server log only."""
+    log.warning("test of model %s failed: %s", model_id, error)
+    return {"ok": False, "detail": PROBLEM_TEXT[error.problem]}
 
 
 # --- repositories -------------------------------------------------------------------

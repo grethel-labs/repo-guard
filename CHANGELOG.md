@@ -1,12 +1,10 @@
 # Changelog
 
-## 0.1.0 - unreleased
+Releases are published by `.github/workflows/release.yml` on every merge to `main` that
+calls for one; the notes of each [GitHub release](https://github.com/grethel-labs/repo-guard/releases) are the changelog from
+then on, written from the Conventional Commit titles of the merged pull requests
+([rules](https://github.com/grethel-labs/.github/blob/main/actions/README.md)). This file
+keeps the history before that.
 
-First version.
-
-- Server with web app (English and German), runner, and one image for both.
-- GitHub, GitLab and Forgejo/Gitea.
-- Renovate as the engine, OSV API for vulnerabilities, own tests in a Podman sandbox.
-- Tester, fixer and reviewer agents over OpenAI Chat Completions or the Anthropic API.
-- Auto-merge by policy, after reviews of the reviewed commit; revert pull request when
-  the default branch breaks after a merge.
+The notes of the first version, 0.1.0, are in [docs/releases/0.1.0.md](docs/releases/0.1.0.md);
+the release workflow puts them first in that release.

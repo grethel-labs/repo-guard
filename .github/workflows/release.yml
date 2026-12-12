@@ -42,7 +42,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
-        uses: grethel-labs/.github/actions/release-plan@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+        uses: grethel-labs/.github/actions/release-plan@83101af701bfceec136f5d0283677486af32466d # v1
         with:
           first-version: 0.1.0
 
@@ -189,7 +189,7 @@ jobs:
             echo "linux/amd64 image. It is also attached to the image as a signed attestation,"
             echo "next to the build provenance."
           } > "$RUNNER_TEMP/notes.md"
-      - uses: grethel-labs/.github/actions/release-publish@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+      - uses: grethel-labs/.github/actions/release-publish@83101af701bfceec136f5d0283677486af32466d # v1
         with:
           version: ${{ needs.plan.outputs.version }}
           tag: ${{ needs.plan.outputs.tag }}

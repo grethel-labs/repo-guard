@@ -1,10 +1,16 @@
-name: release
+name: Release
 
-# A tag vX.Y.Z that equals the version in src/repo_guard/__init__.py publishes
-# the image and a GitHub release. See CONTRIBUTING.md.
+# Every push to main runs CI, then decides from the commits (Conventional Commits) and
+# the merged pull request's release:* label whether to publish a release: the image for
+# linux/amd64 and linux/arm64 on ghcr.io, signed with cosign, with SBOM and provenance,
+# and a GitHub release with the SBOM, signed with Sigstore; the major tag (v0, v1, ...)
+# moves to it. Images get no moving tags. A manual run is a dry run: it builds and
+# starts the image, but pushes and publishes nothing.
+# Rules: https://github.com/grethel-labs/.github/blob/main/actions/README.md
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,46 +20,55 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  UV_VERSION: "0.13.10"
   IMAGE: ghcr.io/grethel-labs/repo-guard
 
 jobs:
-  release:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  plan:
+    needs: checks
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      major-tag: ${{ steps.plan.outputs.major-tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        uses: grethel-labs/.github/actions/release-plan@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+        with:
+          first-version: 0.1.0
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
-      contents: write # create the GitHub release
+      contents: read
       packages: write # push the image
       id-token: write # keyless signatures and attestations
       attestations: write # store the provenance attestation
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version || '0.0.0' }}
+      PUBLISH: ${{ needs.plan.outputs.release == 'true' && github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.UV_VERSION }}
-          enable-cache: false
-      - run: uv sync --locked
-      - name: The tag must equal the version in the code
-        id: version
+      - name: Set the version
         run: |
-          version=$(uv run python -c "import repo_guard; print(repo_guard.__version__)")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match version $version" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          case "$version" in
-            0.*|*-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
-          esac
-          uv run python scripts/release_notes.py "$version" > "$RUNNER_TEMP/changes.md"
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy
-      - run: uv run pytest -m "not podman"
-
+          sed -i "s/^__version__ = .*/__version__ = \"${VERSION}\"/" src/repo_guard/__init__.py
+          grep -qx "__version__ = \"${VERSION}\"" src/repo_guard/__init__.py
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
@@ -66,70 +81,96 @@ jobs:
           tags: repo-guard:release
           provenance: false
       - name: The image starts and says its version
-        run: docker run --rm repo-guard:release version
+        run: |
+          said="$(docker run --rm repo-guard:release version)"
+          echo "$said"
+          [ "$said" = "$VERSION" ]
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push the image for amd64 and arm64
+        if: env.PUBLISH == 'true'
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           provenance: mode=max
           sbom: false
           labels: |
             org.opencontainers.image.title=repo-guard
             org.opencontainers.image.description=Keeps repositories updated and free of known vulnerabilities: Renovate, own tests, review agents, auto-merge by policy
             org.opencontainers.image.source=https://github.com/grethel-labs/repo-guard
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
           annotations: |
             index:org.opencontainers.image.source=https://github.com/grethel-labs/repo-guard
-            index:org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            index:org.opencontainers.image.version=${{ env.VERSION }}
             index:org.opencontainers.image.licenses=Apache-2.0
 
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - if: env.PUBLISH == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image
+        if: env.PUBLISH == 'true'
         env:
           REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$REF"
       - name: Write the CycloneDX SBOM of the image
+        if: env.PUBLISH == 'true'
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
           format: cyclonedx-json
-          output-file: repo-guard-${{ steps.version.outputs.version }}.cdx.json
+          output-file: repo-guard-${{ env.VERSION }}.cdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Attach the SBOM to the image
+        if: env.PUBLISH == 'true'
         env:
           REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
-          SBOM: repo-guard-${{ steps.version.outputs.version }}.cdx.json
+          SBOM: repo-guard-${{ env.VERSION }}.cdx.json
         run: cosign attest --yes --type cyclonedx --predicate "$SBOM" "$REF"
       - name: Attest the build provenance
+        if: env.PUBLISH == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      - if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: repo-guard-${{ env.VERSION }}.cdx.json
 
-      - name: Create the GitHub release
+  publish:
+    needs: [plan, image]
+    if: needs.plan.outputs.release == 'true' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the release and its tags
+      id-token: write # Sigstore keyless signing
+      attestations: write # build provenance of the attached files
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom
+      - name: Release notes with the image
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           {
-            cat "$RUNNER_TEMP/changes.md"
-            echo
+            printf '%s\n\n' "$NOTES"
             echo "## Image"
             echo
             echo '```'
@@ -140,7 +181,7 @@ jobs:
             echo
             echo '```'
             echo "cosign verify $IMAGE:$VERSION@$DIGEST \\"
-            echo "  --certificate-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/v$VERSION \\"
+            echo "  --certificate-identity https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/main \\"
             echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
             echo '```'
             echo
@@ -148,8 +189,12 @@ jobs:
             echo "linux/amd64 image. It is also attached to the image as a signed attestation,"
             echo "next to the build provenance."
           } > "$RUNNER_TEMP/notes.md"
-          flags=()
-          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "repo-guard $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            "${flags[@]}" "repo-guard-$VERSION.cdx.json"
+      - uses: grethel-labs/.github/actions/release-publish@8a1a7bc11f0a85809f662ab9bcc675a03e08f33f # v1
+        with:
+          version: ${{ needs.plan.outputs.version }}
+          tag: ${{ needs.plan.outputs.tag }}
+          major-tag: ${{ needs.plan.outputs.major-tag }}
+          prerelease: ${{ needs.plan.outputs.prerelease }}
+          notes-file: ${{ runner.temp }}/notes.md
+          files: sbom/*.cdx.json
+          title: repo-guard ${{ needs.plan.outputs.version }}

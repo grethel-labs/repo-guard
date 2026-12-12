@@ -44,19 +44,23 @@ open alert; an alert is fixed in the code, not dismissed.
 | `scripts/stand_in_model.py` | a stand-in for a model, for `e2e.py` without a real one | no |
 | `scripts/export_openapi.py` | write `docs/openapi.json` | no |
 | `scripts/render-diagrams.sh` | render `docs/diagrams/*.puml` | Node 20+, npm |
-| `scripts/release_notes.py` | cut one version out of `CHANGELOG.md` | no |
 
 ## Releases
 
-Versions follow [Semantic Versioning](https://semver.org/). To release:
+Versions follow [Semantic Versioning](https://semver.org/) and come from the commits:
+every merge to `main` runs `.github/workflows/release.yml` with the shared
+[grethel-labs release actions](https://github.com/grethel-labs/.github/blob/main/actions/README.md).
+A `feat:` title releases a new minor version, `fix:`, `perf:`, `security:` and
+`refactor:` a patch version, a breaking change (`feat!:` or a `BREAKING CHANGE:` footer)
+a major one (before 1.0: a minor one); other titles release nothing. The label
+`release:none` holds a merge back, `release:patch`, `release:minor` and `release:major`
+ask for at least that bump; `release:major` also takes 0.x to 1.0.0.
 
-1. Set `__version__` in `src/repo_guard/__init__.py` and add a section
-   `## X.Y.Z - YYYY-MM-DD` to `CHANGELOG.md`. Merge to `main` and wait for CI.
-2. Tag that commit `vX.Y.Z` and push the tag.
-
-The release workflow refuses a tag that does not equal `__version__`, runs the checks
-again, pushes the image for linux/amd64 and linux/arm64 to
-`ghcr.io/grethel-labs/repo-guard:X.Y.Z`, signs it with cosign (keyless), attaches a
-CycloneDX SBOM and a provenance attestation, and creates the GitHub release with the
-changelog section as notes. Versions below 1.0 are marked as pre-releases. There is no
-`latest` tag.
+The workflow runs CI, writes the version into `src/repo_guard/__init__.py` of the build,
+pushes the image for linux/amd64 and linux/arm64 to
+`ghcr.io/grethel-labs/repo-guard:X.Y.Z`, signs it with cosign (keyless, identity
+`.github/workflows/release.yml@refs/heads/main`), attaches a CycloneDX SBOM and a
+provenance attestation, and creates the GitHub release with the notes from the commits
+(hand-written notes in `docs/releases/X.Y.Z.md` come first) and the signed SBOM. The Git
+tag `v0`/`v1` moves to the newest release of that major version. Versions below 1.0 are
+marked as pre-releases. There is no `latest` image tag.

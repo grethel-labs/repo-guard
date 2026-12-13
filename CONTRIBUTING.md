@@ -64,3 +64,19 @@ provenance attestation, and creates the GitHub release with the notes from the c
 (hand-written notes in `docs/releases/X.Y.Z.md` come first) and the signed SBOM. The Git
 tag `v0`/`v1` moves to the newest release of that major version. Versions below 1.0 are
 marked as pre-releases. There is no `latest` image tag.
+
+## Shared GitHub workflows
+
+These workflows run on GitHub runners in the calling repository. They need no
+repo-guard server or secrets. Use a reviewed full commit SHA for external calls.
+The local calls in ci.yml and release.yml exercise the same definitions.
+
+| Workflow under .github/workflows | Contract |
+| --- | --- |
+| checks.yml | Python with uv.lock, Ruff and mypy, plus npm ci, lint and build in web/. Inputs are python-version, uv-version, ruff-paths and node-version. |
+| playwright.yml | One browser and a space-separated list of projects per matrix job. Run web's test:e2e against the locked Python app. The config gets E2E_BROWSER and E2E_PROJECTS. Use distinct browser and project combinations for the failure reports. |
+| release-plan.yml | Full git history and the organisation's pinned release action. Grant contents and pull-requests read access. Outputs are release, version, tag, major-tag, prerelease and notes. |
+
+Run planning alongside CI within the caller's release concurrency group. Require
+both results before signing or publishing. Keep the signing job in the caller's
+release.yml so installed clients can check its existing certificate identity.

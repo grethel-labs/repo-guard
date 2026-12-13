@@ -1,0 +1,63 @@
+name: Python and web checks
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        type: string
+        default: "3.13"
+      uv-version:
+        type: string
+        default: "0.13.10"
+      node-version:
+        type: string
+        default: "24"
+      ruff-paths:
+        description: Space-separated paths relative to the checkout
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Ruff and mypy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+          python-version: ${{ inputs.python-version }}
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Lint and formatting
+        env:
+          RUFF_PATHS: ${{ inputs.ruff-paths }}
+        run: |
+          read -ra paths <<< "$RUFF_PATHS"
+          uv run ruff check -- "${paths[@]}"
+          uv run ruff format --check -- "${paths[@]}"
+      - run: uv run mypy
+
+  web:
+    name: Web lint and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build

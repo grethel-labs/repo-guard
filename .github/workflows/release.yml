@@ -1,6 +1,6 @@
 name: Release
 
-# Every push to main runs CI, then decides from the commits (Conventional Commits) and
+# Every push to main runs CI and decides from the commits (Conventional Commits) and
 # the merged pull request's release:* label whether to publish a release: the image for
 # linux/amd64 and linux/arm64 on ghcr.io, signed with cosign, with SBOM and provenance,
 # and a GitHub release with the SBOM, signed with Sigstore; the major tag (v0, v1, ...)
@@ -27,27 +27,13 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   plan:
-    needs: checks
-    runs-on: ubuntu-24.04
-    outputs:
-      release: ${{ steps.plan.outputs.release }}
-      version: ${{ steps.plan.outputs.version }}
-      tag: ${{ steps.plan.outputs.tag }}
-      major-tag: ${{ steps.plan.outputs.major-tag }}
-      prerelease: ${{ steps.plan.outputs.prerelease }}
-      notes: ${{ steps.plan.outputs.notes }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: plan
-        uses: grethel-labs/.github/actions/release-plan@83101af701bfceec136f5d0283677486af32466d # v1
-        with:
-          first-version: 0.1.0
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release-plan.yml
 
   image:
-    needs: plan
+    needs: [checks, plan]
     if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120

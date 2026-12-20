@@ -36,8 +36,9 @@ def test_reusable_checks_have_no_write_access() -> None:
             assert job["steps"][0]["with"]["persist-credentials"] == "false"
 
 
+# As GitHub's ubuntu-24.04 image has it: the archive through a list of mirrors.
 UBUNTU = """Types: deb
-URIs: http://azure.archive.ubuntu.com/ubuntu/
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
 Suites: noble noble-updates noble-backports
 Components: main universe restricted multiverse
 
@@ -85,6 +86,10 @@ def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) 
         {
             "sources.list": "# Ubuntu sources have moved to sources.list.d/ubuntu.sources\n",
             "sources.list.d/ubuntu.sources": UBUNTU,
+            "apt-mirrors.txt": (
+                "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                "https://archive.ubuntu.com/ubuntu/\tpriority:2\n"
+            ),
             "sources.list.d/microsoft-prod.list": (
                 "deb [arch=amd64,armhf,arm64] https://packages.microsoft.com/ubuntu/24.04/prod"
                 " noble main\n"
@@ -99,7 +104,25 @@ def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) 
     assert left == ["ubuntu.sources"]
     assert (tmp_path / "apt/sources.list").exists(), "comments only: it stays"
     assert "packages.microsoft.com" in done.stdout, "the log says what was turned off"
-    assert "security.ubuntu.com" in done.stdout, "and what apt still reads"
+    assert "azure.archive.ubuntu.com" in done.stdout, "and what apt still reads"
+    assert "security.ubuntu.com" in done.stdout
+
+
+def test_a_mirror_list_outside_ubuntu_is_turned_off_too(tmp_path: Path) -> None:
+    done = turn_off(
+        tmp_path,
+        {
+            "sources.list.d/ubuntu.sources": UBUNTU,
+            "apt-mirrors.txt": "http://azure.archive.ubuntu.com/ubuntu/\n",
+            "other-mirrors.txt": "https://mirror.example.org/x/\n",
+            "sources.list.d/other.sources": (
+                "Types: deb\nURIs: mirror+file:/etc/apt/other-mirrors.txt\n"
+            ),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    left = sorted(p.name for p in (tmp_path / "apt/sources.list.d").iterdir())
+    assert left == ["ubuntu.sources"]
 
 
 def test_without_an_ubuntu_source_the_step_fails_and_says_why(tmp_path: Path) -> None:

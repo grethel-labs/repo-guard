@@ -47,18 +47,29 @@ jobs:
         env:
           SOURCES: /etc/apt
         run: |
+          # The hosts a source file reads: http(s) addresses, and for `mirror+file:` (as
+          # Ubuntu's own entry on the image) the hosts its list of mirrors names.
+          hosts() {
+            local uri
+            grep -vE '^[[:space:]]*#' "$1" | grep -oE '(mirror\+file:|mirror\+https?://|https?://)[^][:space:]]+' |
+              while read -r uri; do
+                case "$uri" in
+                  mirror+file:*) list=${uri#mirror+file:}; grep -oE 'https?://[^/[:space:]]+' "$SOURCES${list#/etc/apt}" || echo "unreadable:$list" ;;
+                  *) grep -oE 'https?://[^/[:space:]]+' <<< "${uri#mirror+}" ;;
+                esac
+              done | sort -u
+          }
           off="$SOURCES/sources.list.d.off"
           sudo mkdir -p "$off"
           for f in "$SOURCES/sources.list" "$SOURCES"/sources.list.d/*; do
             [ -f "$f" ] || continue
-            hosts=$(grep -vE '^[[:space:]]*#' "$f" | grep -oE 'https?://[^/[:space:]]+' | sort -u || true)
-            others=$(grep -vE '://([a-z0-9-]+\.)*ubuntu\.com$' <<< "$hosts" || true)
+            others=$(hosts "$f" | grep -vE '^https?://([a-z0-9-]+\.)*ubuntu\.com$' || true)
             if [ -n "$others" ]; then
               sudo mv "$f" "$off/"
               echo "Turned off for this job: $f ($(tr '\n' ' ' <<< "$others"))"
             fi
           done
-          left=$(cat "$SOURCES/sources.list" "$SOURCES"/sources.list.d/* 2>/dev/null | grep -vE '^[[:space:]]*#' | grep -oE 'https?://[^/[:space:]]+' | sort -u || true)
+          left=$(for f in "$SOURCES/sources.list" "$SOURCES"/sources.list.d/*; do [ -f "$f" ] && hosts "$f"; done | sort -u || true)
           if [ -z "$left" ]; then
             echo "There is no Ubuntu package source left; apt-get update would read nothing."
             exit 1

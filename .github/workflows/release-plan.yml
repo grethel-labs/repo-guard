@@ -1,0 +1,45 @@
+name: Release plan
+
+on:
+  workflow_call:
+    inputs:
+      first-version:
+        type: string
+        default: "0.1.0"
+    outputs:
+      release:
+        value: ${{ jobs.plan.outputs.release }}
+      version:
+        value: ${{ jobs.plan.outputs.version }}
+      tag:
+        value: ${{ jobs.plan.outputs.tag }}
+      major-tag:
+        value: ${{ jobs.plan.outputs.major-tag }}
+      prerelease:
+        value: ${{ jobs.plan.outputs.prerelease }}
+      notes:
+        value: ${{ jobs.plan.outputs.notes }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      major-tag: ${{ steps.plan.outputs.major-tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        uses: grethel-labs/.github/actions/release-plan@83101af701bfceec136f5d0283677486af32466d # v1
+        with:
+          first-version: ${{ inputs.first-version }}

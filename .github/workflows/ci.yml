@@ -1,8 +1,7 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
+  merge_group:
   pull_request:
   workflow_call:
 
@@ -18,7 +17,10 @@ env:
 
 jobs:
   checks:
-    name: lint, types, tests
+    uses: ./.github/workflows/checks.yml
+
+  tests:
+    name: Python tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -30,29 +32,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy
       # The tests that need Podman run in the next job.
       - run: uv run pytest -m "not podman"
-
-  web:
-    name: web app
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - run: npm ci --no-audit --no-fund
-      - run: npm run lint
-      - run: npm run build
 
   sandbox:
     name: sandbox tests (Podman)

@@ -103,9 +103,14 @@ def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) 
     left = sorted(p.name for p in (tmp_path / "apt/sources.list.d").iterdir())
     assert left == ["ubuntu.sources"]
     assert (tmp_path / "apt/sources.list").exists(), "comments only: it stays"
-    assert "packages.microsoft.com" in done.stdout, "the log says what was turned off"
-    assert "azure.archive.ubuntu.com" in done.stdout, "and what apt still reads"
-    assert "security.ubuntu.com" in done.stdout
+    # The log says what was turned off and what apt still reads.
+    etc = tmp_path / "apt/sources.list.d"
+    assert done.stdout.splitlines() == [
+        f"Turned off for this job: {etc}/azure-cli.sources (https://packages.microsoft.com )",
+        f"Turned off for this job: {etc}/microsoft-prod.list (https://packages.microsoft.com )",
+        "apt reads: http://azure.archive.ubuntu.com https://archive.ubuntu.com"
+        " http://security.ubuntu.com ",
+    ]
 
 
 def test_a_mirror_list_outside_ubuntu_is_turned_off_too(tmp_path: Path) -> None:

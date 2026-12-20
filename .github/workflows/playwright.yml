@@ -40,6 +40,42 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
       - run: npm ci --no-audit --no-fund
+      # `playwright install --with-deps` runs apt-get update. The runner image adds package
+      # sources for other tools (packages.microsoft.com and others); when one of them does
+      # not answer, apt-get update fails, though the browser needs only Ubuntu's packages.
+      - name: Read only Ubuntu's package sources
+        env:
+          SOURCES: /etc/apt
+          LC_ALL: C
+        run: |
+          # The hosts a source file reads: http(s) addresses, and for `mirror+file:` (as
+          # Ubuntu's own entry on the image) the hosts its list of mirrors names.
+          hosts() {
+            local uri
+            grep -vE '^[[:space:]]*#' "$1" | grep -oE '(mirror\+file:|mirror\+https?://|https?://)[^][:space:]]+' |
+              while read -r uri; do
+                case "$uri" in
+                  mirror+file:*) list=${uri#mirror+file:}; grep -oE 'https?://[^/[:space:]]+' "$SOURCES${list#/etc/apt}" || echo "unreadable:$list" ;;
+                  *) grep -oE 'https?://[^/[:space:]]+' <<< "${uri#mirror+}" ;;
+                esac
+              done | sort -u
+          }
+          off="$SOURCES/sources.list.d.off"
+          sudo mkdir -p "$off"
+          for f in "$SOURCES/sources.list" "$SOURCES"/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            others=$(hosts "$f" | grep -vE '^https?://([a-z0-9-]+\.)*ubuntu\.com$' || true)
+            if [ -n "$others" ]; then
+              sudo mv "$f" "$off/"
+              echo "Turned off for this job: $f ($(tr '\n' ' ' <<< "$others"))"
+            fi
+          done
+          left=$(for f in "$SOURCES/sources.list" "$SOURCES"/sources.list.d/*; do [ -f "$f" ] && hosts "$f"; done | sort -u || true)
+          if [ -z "$left" ]; then
+            echo "There is no Ubuntu package source left; apt-get update would read nothing."
+            exit 1
+          fi
+          echo "apt reads: $(tr '\n' ' ' <<< "$left")"
       - name: Install browser while building the app and syncing Python
         env:
           BROWSER: ${{ inputs.browser }}

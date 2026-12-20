@@ -67,7 +67,8 @@ def turn_off(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProce
     bin_dir.mkdir()
     (bin_dir / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
     (bin_dir / "sudo").chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SOURCES": str(etc)}
+    step_env = {**sources_step()["env"], "SOURCES": str(etc)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **step_env}
     return subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", sources_step()["run"]],
         env=env,
@@ -80,7 +81,7 @@ def turn_off(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProce
 def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) -> None:
     """`playwright install --with-deps` runs apt-get update; a source the runner image adds
     for other tools (packages.microsoft.com answered 403) must not fail it."""
-    assert sources_step()["env"]["SOURCES"] == "/etc/apt"
+    assert sources_step()["env"] == {"SOURCES": "/etc/apt", "LC_ALL": "C"}
     done = turn_off(
         tmp_path,
         {
@@ -108,8 +109,8 @@ def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) 
     assert done.stdout.splitlines() == [
         f"Turned off for this job: {etc}/azure-cli.sources (https://packages.microsoft.com )",
         f"Turned off for this job: {etc}/microsoft-prod.list (https://packages.microsoft.com )",
-        "apt reads: http://azure.archive.ubuntu.com https://archive.ubuntu.com"
-        " http://security.ubuntu.com ",
+        "apt reads: http://azure.archive.ubuntu.com http://security.ubuntu.com"
+        " https://archive.ubuntu.com ",
     ]
 
 

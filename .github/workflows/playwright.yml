@@ -46,6 +46,7 @@ jobs:
       - name: Read only Ubuntu's package sources
         env:
           SOURCES: /etc/apt
+          LC_ALL: C
         run: |
           # The hosts a source file reads: http(s) addresses, and for `mirror+file:` (as
           # Ubuntu's own entry on the image) the hosts its list of mirrors names.

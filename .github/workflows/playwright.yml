@@ -40,6 +40,30 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
       - run: npm ci --no-audit --no-fund
+      # `playwright install --with-deps` runs apt-get update. The runner image adds package
+      # sources for other tools (packages.microsoft.com and others); when one of them does
+      # not answer, apt-get update fails, though the browser needs only Ubuntu's packages.
+      - name: Read only Ubuntu's package sources
+        env:
+          SOURCES: /etc/apt
+        run: |
+          off="$SOURCES/sources.list.d.off"
+          sudo mkdir -p "$off"
+          for f in "$SOURCES/sources.list" "$SOURCES"/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            hosts=$(grep -vE '^[[:space:]]*#' "$f" | grep -oE 'https?://[^/[:space:]]+' | sort -u || true)
+            others=$(grep -vE '://([a-z0-9-]+\.)*ubuntu\.com$' <<< "$hosts" || true)
+            if [ -n "$others" ]; then
+              sudo mv "$f" "$off/"
+              echo "Turned off for this job: $f ($(tr '\n' ' ' <<< "$others"))"
+            fi
+          done
+          left=$(cat "$SOURCES/sources.list" "$SOURCES"/sources.list.d/* 2>/dev/null | grep -vE '^[[:space:]]*#' | grep -oE 'https?://[^/[:space:]]+' | sort -u || true)
+          if [ -z "$left" ]; then
+            echo "There is no Ubuntu package source left; apt-get update would read nothing."
+            exit 1
+          fi
+          echo "apt reads: $(tr '\n' ' ' <<< "$left")"
       - name: Install browser while building the app and syncing Python
         env:
           BROWSER: ${{ inputs.browser }}

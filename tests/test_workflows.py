@@ -1,5 +1,7 @@
 """The release tests its commit once and waits for both read-only jobs."""
 
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -32,3 +34,78 @@ def test_reusable_checks_have_no_write_access() -> None:
         for job in shared["jobs"].values():
             assert "permissions" not in job
             assert job["steps"][0]["with"]["persist-credentials"] == "false"
+
+
+UBUNTU = """Types: deb
+URIs: http://azure.archive.ubuntu.com/ubuntu/
+Suites: noble noble-updates noble-backports
+Components: main universe restricted multiverse
+
+Types: deb
+URIs: http://security.ubuntu.com/ubuntu
+Suites: noble-security
+Components: main universe restricted multiverse
+"""
+
+
+def sources_step() -> dict[str, Any]:
+    steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    turned_off = names.index("Read only Ubuntu's package sources")
+    assert turned_off < names.index("Install browser while building the app and syncing Python")
+    step: dict[str, Any] = steps[turned_off]
+    return step
+
+
+def turn_off(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    etc = tmp_path / "apt"
+    (etc / "sources.list.d").mkdir(parents=True)
+    for name, text in files.items():
+        (etc / name).write_text(text)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (bin_dir / "sudo").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SOURCES": str(etc)}
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", sources_step()["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_browser_install_reads_only_ubuntus_package_sources(tmp_path: Path) -> None:
+    """`playwright install --with-deps` runs apt-get update; a source the runner image adds
+    for other tools (packages.microsoft.com answered 403) must not fail it."""
+    assert sources_step()["env"]["SOURCES"] == "/etc/apt"
+    done = turn_off(
+        tmp_path,
+        {
+            "sources.list": "# Ubuntu sources have moved to sources.list.d/ubuntu.sources\n",
+            "sources.list.d/ubuntu.sources": UBUNTU,
+            "sources.list.d/microsoft-prod.list": (
+                "deb [arch=amd64,armhf,arm64] https://packages.microsoft.com/ubuntu/24.04/prod"
+                " noble main\n"
+            ),
+            "sources.list.d/azure-cli.sources": (
+                "Types: deb\nURIs: https://packages.microsoft.com/repos/azure-cli/\n"
+            ),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    left = sorted(p.name for p in (tmp_path / "apt/sources.list.d").iterdir())
+    assert left == ["ubuntu.sources"]
+    assert (tmp_path / "apt/sources.list").exists(), "comments only: it stays"
+    assert "packages.microsoft.com" in done.stdout, "the log says what was turned off"
+    assert "security.ubuntu.com" in done.stdout, "and what apt still reads"
+
+
+def test_without_an_ubuntu_source_the_step_fails_and_says_why(tmp_path: Path) -> None:
+    done = turn_off(
+        tmp_path,
+        {"sources.list.d/other.list": "deb https://example.org/apt stable main\n"},
+    )
+    assert done.returncode != 0
+    assert "no Ubuntu package source" in done.stdout + done.stderr

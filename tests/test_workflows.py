@@ -1,6 +1,8 @@
 """The release tests its commit once and waits for both read-only jobs."""
 
+import contextlib
 import os
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -151,15 +153,15 @@ def retry_function(tmp_path: Path) -> Path:
     return path
 
 
-def run_retry(tmp_path: Path, script: str) -> tuple[subprocess.CompletedProcess[str], int]:
+def run_retry(
+    tmp_path: Path, script: str, before: str = "sudo() { :; };", ci: str = "true"
+) -> tuple[subprocess.CompletedProcess[str], int]:
     snippet = (
         f"n=$(($(cat {tmp_path}/n 2>/dev/null || echo 0) + 1)); echo $n > {tmp_path}/n; {script}"
     )
-    script = (
-        f"sudo() {{ :; }}; . {retry_function(tmp_path)}; RETRY_PAUSE=0; retry 2 3 sh -c '{snippet}'"
-    )
+    script = f"{before} . {retry_function(tmp_path)}; RETRY_PAUSE=0; retry 2 3 sh -c '{snippet}'"
     done = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", "-c", script], env={**os.environ, "GITHUB_ACTIONS": ci, "LOCK_WAIT": "5"},
         capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
     return done, int((tmp_path / "n").read_text())
@@ -179,6 +181,42 @@ def test_a_browser_download_that_keeps_failing_fails_the_step(tmp_path: Path) ->
     assert "failed in 3 attempts" in done.stdout
 
 
+def left_over_installation(tmp_path: Path, ci: str) -> tuple[int, int, bool]:
+    """A first attempt that hangs and leaves behind a process `timeout` cannot reach (a new
+    session, as root's apt-get is out of reach on the runner), which holds a lock the next
+    attempt needs. Returns the exit code, the attempts and whether `apt-get` was stopped."""
+    lock, pid, stopped = (tmp_path / name for name in ("lock", "holder.pid", "stopped"))
+    holder = f"exec 9>{lock}; flock 9; echo \\$\\$ > {pid}; exec sleep 30"
+    attempt = (
+        f'if [ "$n" -eq 1 ]; then setsid sh -c "{holder}" >/dev/null 2>&1 & sleep 30; fi; '
+        f"flock -n {lock} true || exit 100"
+    )
+    stubs = (
+        'sudo() { "$@"; }; dpkg() { :; }; '
+        f'pkill() {{ echo "$@" > {stopped}; kill $(cat {pid}); }}; '
+        f"fuser() {{ ! flock -n {lock} true; }};"
+    )
+    try:
+        done, runs = run_retry(tmp_path, attempt, before=stubs, ci=ci)
+    finally:
+        if pid.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+    if stopped.exists():
+        assert stopped.read_text().split() == ["-x", "apt-get"]
+    return done.returncode, runs, stopped.exists()
+
+
+def test_a_left_over_package_installation_is_stopped_before_the_next_attempt(
+    tmp_path: Path,
+) -> None:
+    assert left_over_installation(tmp_path, ci="true") == (0, 2, True)
+
+
+def test_outside_ci_no_process_is_stopped(tmp_path: Path) -> None:
+    assert left_over_installation(tmp_path, ci="") == (100, 3, False)
+
+
 def test_only_preparation_is_tried_again_not_the_tests() -> None:
     steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
     for step in steps:
@@ -186,4 +224,4 @@ def test_only_preparation_is_tried_again_not_the_tests() -> None:
         if "test:e2e" in run:
             assert "retry" not in run
         if "playwright install" in run:
-            assert "retry 180 3 npx playwright install" in run
+            assert "retry 240 3 npx playwright install" in run

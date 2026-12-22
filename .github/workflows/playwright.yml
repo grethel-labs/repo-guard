@@ -87,10 +87,11 @@ jobs:
           esac
           # A step that waits on the network gets its own time limit and is tried again, so
           # one stuck download costs minutes and not the job's 20 (and the merge queue's
-          # place). Only preparation is tried again, never a test. `timeout` stops the whole
-          # process group of an attempt; before the next one, a half-finished package
-          # installation is finished or removed, and `playwright install` fetches again
-          # what is missing, so an attempt that was stopped leaves no half state.
+          # place). Only preparation is tried again, never a test. `timeout` cannot stop the
+          # `apt-get` that `playwright install` starts as root: it lives on and keeps the
+          # package lock, so on the runner it is stopped before the next attempt, and a
+          # half-finished installation is finished. What was already downloaded stays, and
+          # `playwright install` fetches again only what is missing.
           retry() {
             local limit=$1 attempts=$2 attempt=1 code
             shift 2
@@ -103,12 +104,19 @@ jobs:
                 echo "::error::'$*' failed in $attempts attempts."
                 return "$code"
               fi
+              if [ "${GITHUB_ACTIONS:-}" = true ]; then
+                sudo pkill -x apt-get || true
+                for _ in $(seq "${LOCK_WAIT:-60}"); do
+                  sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || break
+                  sleep 1
+                done
+              fi
               sudo dpkg --configure -a || true
               sleep "${RETRY_PAUSE:-5}"
               attempt=$((attempt + 1))
             done
           }
-          retry 180 3 npx playwright install --with-deps "${args[@]}" &
+          retry 240 3 npx playwright install --with-deps "${args[@]}" &
           install_pid=$!
           npm run build &
           build_pid=$!

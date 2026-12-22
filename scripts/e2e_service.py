@@ -8,7 +8,11 @@ merge. Needs rootless Podman and the internet (registries, the image of the test
 With --gguf a real model answers instead of the stand-in: llama.cpp's server from the
 image of grethel-labs/inference, on the CPU.
 
-usage: e2e_service.py --image IMAGE [--gguf FILE] [--minutes N] [--keep]
+With --module opstend-nested.conf, as root on a host that OpsTend prepared
+(`opstend prepare-containers`), the runner also gets OpsTend's AppArmor profile. Rootless
+Podman applies no profile, so only this shows whether the profile lets the runner work.
+
+usage: e2e_service.py --image IMAGE [--gguf FILE] [--module NAME] [--minutes N] [--keep]
 """
 
 from __future__ import annotations
@@ -70,10 +74,17 @@ def wait_for(what: str, probe: Callable[[], bool], seconds: float = 180) -> None
 
 
 def start(
-    name: str, address: str, image: str, options: Sequence[str], command: Sequence[str]
+    name: str,
+    address: str,
+    image: str,
+    options: Sequence[str],
+    command: Sequence[str],
+    *,
+    module: str = "",
 ) -> None:
     hosts = [f"--add-host={host}:{ip}" for host, ip in ADDRESSES.items()]
     podman(
+        *(("--module", module) if module else ()),
         *("run", "--detach", f"--name={NETWORK}-{name}", f"--network={NETWORK}", f"--ip={address}"),
         *hosts,
         *options,
@@ -180,7 +191,9 @@ def service(name: str) -> dict[str, Any]:
     return found
 
 
-def part(name: str, address: str, image: str, key: str, more: Sequence[str]) -> None:
+def part(
+    name: str, address: str, image: str, key: str, more: Sequence[str], *, module: str = ""
+) -> None:
     """One service of the adapter, started with the flags OpsTend gives it."""
     spec = service(name)
     options = [*FLOOR, f"--user={spec['user']}", f"--env=REPO_GUARD_RUNNER_TOKEN={key}", *more]
@@ -188,9 +201,10 @@ def part(name: str, address: str, image: str, key: str, more: Sequence[str]) -> 
     options += [f"--volume={NETWORK}-{v['name']}:{v['path']}:Z" for v in spec["volumes"]]
     if spec["read_only"]:
         options += ["--read-only", "--tmpfs=/tmp:rw,size=64m"]
-    if spec.get("nested_containers"):
+    nested = bool(spec.get("nested_containers"))
+    if nested:
         options.append(NESTED)
-    start(name, address, image, options, spec["command"])
+    start(name, address, image, options, spec["command"], module=module if nested else "")
 
 
 def main() -> int:
@@ -200,6 +214,7 @@ def main() -> int:
     parser.add_argument("--llama-image", default="ghcr.io/grethel-labs/inference:1.7.0")
     parser.add_argument("--llama-server", default="/opt/inference/b13146-cpu-x64/llama-server")
     parser.add_argument("--llama-template", default="/app/templates/qwen3.5.jinja")
+    parser.add_argument("--module", default="", help="Podman module for the runner")
     parser.add_argument("--minutes", type=int, default=40)
     parser.add_argument("--keep", action="store_true", help="leave everything running")
     options = parser.parse_args()
@@ -231,7 +246,8 @@ def main() -> int:
 
         wait_for("the server", ready)
         code = podman("exec", container, "cat", "/data/setup-code")
-        part("runner", RUNNER_ADDRESS, options.image, key, ["--dns=9.9.9.9"])
+        dns = ["--dns=9.9.9.9"]
+        part("runner", RUNNER_ADDRESS, options.image, key, dns, module=options.module)
         done = subprocess.run(
             [
                 *(sys.executable, "-u", str(ROOT / "scripts" / "e2e.py")),

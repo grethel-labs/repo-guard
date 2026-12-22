@@ -87,3 +87,14 @@ async def test_the_programs_end_is_passed_on(
         ["sh", "-c", command], work, ENVIRONMENT, seconds=20, network_hosts=[]
     )
     assert outcome.exit_code == code
+
+
+async def test_a_runner_finds_out_at_the_start_whether_it_can_make_cages(
+    relay: Path, tmp_path: Path
+) -> None:
+    await Cage(relay).check(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(CageError, match="is not installed"):
+        await Cage(relay, bubblewrap="no-such-bwrap").check(tmp_path)
+    with pytest.raises(CageError, match="no cage can be made here"):
+        await Cage(relay, bubblewrap="false").check(tmp_path)

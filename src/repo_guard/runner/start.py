@@ -64,7 +64,9 @@ def _prepare(options: argparse.Namespace) -> tuple[ServerClient, Tools]:
     if options.token_file:
         hidden.append(Path(options.token_file).parent)
     cage = Cage(relay, options.bubblewrap, hidden)
-    cage.check()
+    work = Path(options.work)
+    work.mkdir(parents=True, exist_ok=True)
+    asyncio.run(cage.check(work))
     client = ServerClient(options.server, token, ca_pem=ca_pem)
     limits = Limits(nested=options.nested)
     tools = Tools(

@@ -9,8 +9,5 @@ from repo_guard.runner.cage import Cage
 
 
 class OpenCage(Cage):
-    def check(self) -> None:
-        return None
-
     def command(self, argv: Sequence[str], work: Path, socket: Path | None) -> list[str]:
         return list(argv)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ from repo_guard.runner.sandbox import RELAY_PORT, proxy_environment
 
 TAIL_LINES = 40
 SOCKET_DIR = str(Path("/", "tmp", "repo-guard-proxy"))  # in the cage's own, empty /tmp
+RELAY = str(Path("/", "tmp", "repo-guard-relay"))
 
 
 class CageError(Exception):
@@ -42,11 +44,16 @@ class Cage:
     # Folders that hold keys or other jobs. They look empty from inside.
     hidden: Sequence[Path] = field(default=())
 
-    def check(self) -> None:
+    async def check(self, folder: Path) -> None:
+        """Makes a cage once, to find out at the start what would fail in every job."""
         if shutil.which(self.bubblewrap) is None:
             raise CageError(
                 f"{self.bubblewrap} is not installed; the runner starts Renovate only inside it"
             )
+        with tempfile.TemporaryDirectory(dir=folder, prefix="cage-") as name:
+            outcome = await self.run(["true"], Path(name), {}, seconds=60, network_hosts=[])
+        if outcome.exit_code != 0:
+            raise CageError(f"no cage can be made here: {outcome.tail.strip()[-500:]}")
 
     def command(self, argv: Sequence[str], work: Path, socket: Path | None) -> list[str]:
         """``work`` is the one folder the program can write to, at the same path."""
@@ -78,10 +85,14 @@ class Cage:
         arguments += ["--bind", folder, folder, "--chdir", folder]
         if socket is None:
             return [*arguments, "--", *argv]
+        # Mounted into the cage's own /tmp, whatever hides their usual places.
         arguments += ["--ro-bind", str(socket.parent.resolve()), SOCKET_DIR]
-        # The relay opens its port, starts the program and ends with it.
-        relay = [str(self.relay.resolve()), f"{SOCKET_DIR}/{socket.name}", str(RELAY_PORT)]
-        return [*arguments, "--", *relay, *argv]
+        arguments += ["--ro-bind", str(self.relay.resolve()), RELAY]
+        # The relay returns once its port is open. It ends with the process namespace,
+        # when the program does.
+        script = '"$0" --background "$1" "$2" && shift 2 && exec "$@"'
+        relay = [RELAY, f"{SOCKET_DIR}/{socket.name}", str(RELAY_PORT)]
+        return [*arguments, "--", "/bin/sh", "-c", script, *relay, *argv]
 
     async def run(
         self,
@@ -95,7 +106,6 @@ class Cage:
     ) -> Outcome:
         """Runs a program. ``network_hosts`` None means no network at all; otherwise every
         public host is reachable, and these ones wherever they are."""
-        self.check()
         if network_hosts is None:
             command = self.command(argv, work, None)
             return await _run(command, environment, seconds, on_output)

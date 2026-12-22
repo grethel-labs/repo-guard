@@ -138,3 +138,52 @@ def test_without_an_ubuntu_source_the_step_fails_and_says_why(tmp_path: Path) ->
     )
     assert done.returncode != 0
     assert "no Ubuntu package source" in done.stdout + done.stderr
+
+
+def retry_function(tmp_path: Path) -> Path:
+    """The `retry` function of the browser step, written to a file that can be sourced."""
+    steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
+    run = next(s["run"] for s in steps if s.get("name", "").startswith("Install browser"))
+    start = run.index("retry() {")
+    end = run.index("\n}\n", start) + len("\n}\n")
+    path = tmp_path / "retry.sh"
+    path.write_text(run[start:end])
+    return path
+
+
+def run_retry(tmp_path: Path, script: str) -> tuple[subprocess.CompletedProcess[str], int]:
+    snippet = (
+        f"n=$(($(cat {tmp_path}/n 2>/dev/null || echo 0) + 1)); echo $n > {tmp_path}/n; {script}"
+    )
+    script = (
+        f"sudo() {{ :; }}; . {retry_function(tmp_path)}; RETRY_PAUSE=0; retry 2 3 sh -c '{snippet}'"
+    )
+    done = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+    return done, int((tmp_path / "n").read_text())
+
+
+def test_a_hanging_browser_download_is_stopped_and_tried_again(tmp_path: Path) -> None:
+    done, runs = run_retry(tmp_path, '[ "$n" -ge 2 ] && exit 0; sleep 30')
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert runs == 2
+    assert "Attempt 1 of 3" in done.stdout
+
+
+def test_a_browser_download_that_keeps_failing_fails_the_step(tmp_path: Path) -> None:
+    done, runs = run_retry(tmp_path, "exit 7")
+    assert done.returncode == 7
+    assert runs == 3
+    assert "failed in 3 attempts" in done.stdout
+
+
+def test_only_preparation_is_tried_again_not_the_tests() -> None:
+    steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
+    for step in steps:
+        run = step.get("run", "")
+        if "test:e2e" in run:
+            assert "retry" not in run
+        if "playwright install" in run:
+            assert "retry 180 3 npx playwright install" in run

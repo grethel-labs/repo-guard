@@ -22,6 +22,7 @@ from repo_guard.runner.proxy import AllowlistProxy
 from repo_guard.runner.sandbox import RELAY_PORT, proxy_environment
 
 TAIL_LINES = 40
+SOCKET_DIR = str(Path("/", "tmp", "repo-guard-proxy"))  # in the cage's own, empty /tmp
 
 
 class CageError(Exception):
@@ -77,10 +78,10 @@ class Cage:
         arguments += ["--bind", folder, folder, "--chdir", folder]
         if socket is None:
             return [*arguments, "--", *argv]
-        # The relay ends with the process namespace, when the program does.
-        script = '"$0" "$1" "$2" & shift 2; exec "$@"'
-        relay = [str(self.relay.resolve()), str(socket.resolve()), str(RELAY_PORT)]
-        return [*arguments, "--", "/bin/sh", "-c", script, *relay, *argv]
+        arguments += ["--ro-bind", str(socket.parent.resolve()), SOCKET_DIR]
+        # The relay opens its port, starts the program and ends with it.
+        relay = [str(self.relay.resolve()), f"{SOCKET_DIR}/{socket.name}", str(RELAY_PORT)]
+        return [*arguments, "--", *relay, *argv]
 
     async def run(
         self,

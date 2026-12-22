@@ -150,6 +150,16 @@ async def test_after_stop_nothing_gets_out(socket_path: Path) -> None:
         await asyncio.open_unix_connection(str(socket_path))
 
 
+async def test_a_long_path_is_no_problem(tmp_path: Path) -> None:
+    folder = tmp_path / ("deep" * 40)
+    folder.mkdir()
+    proxy = AllowlistProxy(folder / "proxy.sock")
+    await proxy.start()
+    assert (folder / "proxy.sock").is_socket()
+    await proxy.stop()
+    assert not (folder / "proxy.sock").exists()
+
+
 async def test_garbage_is_answered_with_an_error(socket_path: Path) -> None:
     proxy = AllowlistProxy(socket_path)
     await proxy.start()
@@ -255,4 +265,4 @@ async def test_open_to_the_public_but_not_to_the_local_network(
 
 def test_a_guess_opens_only_its_own_registries() -> None:
     assert registry_hosts(["pypi"]) == ("pypi.org", "files.pythonhosted.org")
-    assert "registry.npmjs.org" in registry_hosts(())
+    assert set(registry_hosts(["npm", "pypi"])) < set(registry_hosts(()))

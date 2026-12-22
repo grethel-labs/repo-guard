@@ -5,9 +5,10 @@
  * it and passes every connection to a Unix socket that the runner mounts into the
  * container. Behind that socket is the runner's proxy, which decides what may pass.
  *
- * usage: relay <unix-socket> <port>
+ * usage: relay <unix-socket> <port> [program [argument ...]]
  *
- * It runs as the first process of the container and never exits by itself.
+ * Without a program it is the first process of the container and never exits by itself.
+ * With one, it starts it once the port is open and ends when it ends, with its status.
  * Build: cc -static -O2 -Wall -Wextra -o relay relay.c
  */
 #include <arpa/inet.h>
@@ -20,6 +21,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int write_all(int fd, const char *data, ssize_t length) {
@@ -70,9 +72,48 @@ static int connect_upstream(const char *path) {
   return fd;
 }
 
+/* The program the relay started, if any. When it ends, so does the relay. */
+static volatile sig_atomic_t program = 0;
+
+static void reap(int signal_number) {
+  (void)signal_number;
+  int saved = errno;
+  int status = 0;
+  pid_t ended;
+  while ((ended = waitpid(-1, &status, WNOHANG)) > 0) {
+    if (ended == (pid_t)program) _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+  }
+  errno = saved;
+}
+
+/* Starts the program once the port is open, so that it never finds it closed. */
+static int start_program(int listener, char **command) {
+  sigset_t child, before;
+  sigemptyset(&child);
+  sigaddset(&child, SIGCHLD);
+  sigprocmask(SIG_BLOCK, &child, &before); /* it may end before its number is known */
+  struct sigaction action = {.sa_handler = reap, .sa_flags = SA_RESTART};
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGCHLD, &action, NULL);
+  pid_t started = fork();
+  if (started < 0) return -1;
+  if (started == 0) {
+    close(listener);
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
+    sigprocmask(SIG_SETMASK, &before, NULL);
+    execvp(command[0], command);
+    perror("relay: exec");
+    _exit(127);
+  }
+  program = started;
+  sigprocmask(SIG_SETMASK, &before, NULL);
+  return 0;
+}
+
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: relay <unix-socket> <port>\n");
+  if (argc < 3) {
+    fprintf(stderr, "usage: relay <unix-socket> <port> [program [argument ...]]\n");
     return 2;
   }
   int port = atoi(argv[2]);
@@ -92,6 +133,10 @@ int main(int argc, char **argv) {
     perror("relay: listen");
     return 1;
   }
+  if (argc > 3 && start_program(listener, argv + 3) < 0) {
+    perror("relay: fork");
+    return 1;
+  }
   for (;;) {
     int client = accept(listener, NULL, NULL);
     if (client < 0) {
@@ -101,6 +146,7 @@ int main(int argc, char **argv) {
     }
     pid_t child = fork();
     if (child == 0) {
+      signal(SIGCHLD, SIG_IGN);
       close(listener);
       int upstream = connect_upstream(argv[1]);
       if (upstream < 0) _exit(1); /* the proxy is closed: the connection just ends */

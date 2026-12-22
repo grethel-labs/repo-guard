@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import os
 import socket
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
@@ -89,7 +90,15 @@ class AllowlistProxy:
         self.refused: list[str] = []  # "host:port" of every refused request, in order
 
     async def start(self) -> None:
-        self._server = await asyncio.start_unix_server(self._accept, path=str(self._path))
+        # A socket's path may have about a hundred characters, a runner's work folder more.
+        # Named through its open folder, the path is always short.
+        folder = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(f"/proc/self/fd/{folder}/{self._path.name}")
+        finally:
+            os.close(folder)
+        self._server = await asyncio.start_unix_server(self._accept, sock=listener)
         self._path.chmod(0o666)  # the sandbox's user is not the runner's
 
     async def stop(self) -> None:

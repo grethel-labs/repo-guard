@@ -63,7 +63,7 @@ async def test_the_proxy_is_the_only_way_out(relay: Path, work: Path) -> None:
     )
     lines: list[str] = []
     outcome = await Cage(relay).run(
-        ["sh", "-c", 'sleep 0.3; exec python3 -c "$0"', script],
+        ["python3", "-c", script],
         work,
         ENVIRONMENT,
         seconds=30,
@@ -77,3 +77,13 @@ async def test_the_proxy_is_the_only_way_out(relay: Path, work: Path) -> None:
 async def test_a_program_that_does_not_end_is_ended(relay: Path, work: Path) -> None:
     with pytest.raises(CageError, match="did not finish"):
         await Cage(relay).run(["sleep", "60"], work, ENVIRONMENT, seconds=0.5)
+
+
+@pytest.mark.parametrize(("command", "code"), [("exit 7", 7), ("kill -9 $$", 137), ("true", 0)])
+async def test_the_programs_end_is_passed_on(
+    relay: Path, work: Path, command: str, code: int
+) -> None:
+    outcome = await Cage(relay).run(
+        ["sh", "-c", command], work, ENVIRONMENT, seconds=20, network_hosts=[]
+    )
+    assert outcome.exit_code == code

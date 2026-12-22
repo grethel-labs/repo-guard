@@ -273,7 +273,11 @@ def test_renovate_is_told_about_other_branches_only_when_there_are_some() -> Non
         )
 
     assert "baseBranchPatterns" not in config()["force"]
-    assert config(branches=["v1"])["force"]["baseBranchPatterns"] == ["$default", "v1"]
+    forced = config(branches=["v1"], default_branch="main")["force"]
+    assert forced["baseBranchPatterns"] == ["$default", "v1"]
+    assert forced["additionalBranchPrefix"] == (
+        '{{#if (equals baseBranch "main")}}{{else}}{{{baseBranch}}}-{{/if}}'
+    )
 
 
 def test_a_slim_inventory_says_the_same() -> None:

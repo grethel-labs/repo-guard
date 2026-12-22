@@ -6,6 +6,9 @@ of one application, HTTPS only.
 
 - **Runner.** It has the field `nested_containers`, so its sandboxes and the cage around
   Renovate work inside OpsTend's sealed containers, without extra privileges or devices.
+  On hosts with AppArmor this needs the first OpsTend release whose profile
+  `opstend-nested` lets bubblewrap work (opstend#573); with an older one the runner stops
+  at its start and says "no cage can be made here".
   Podman copies the layers of an image there instead of sharing them: count with up to
   6 GB for each image that own tests use.
 - **Pairing.** Both parts get the same key from OpsTend. The runner fetches the server's

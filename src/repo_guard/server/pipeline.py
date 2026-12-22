@@ -250,6 +250,7 @@ class Pipeline:
                 findings=findings if job.kind is JobKind.UPDATE else (),
                 direct=[(pair[0], pair[1]) for pair in job.payload.get("direct", [])],
                 branches=repository.branches,
+                default_branch=repository.default_branch,
             )
             token = self._state.secret_setting("renovate_github_token")
             return ScanBody(

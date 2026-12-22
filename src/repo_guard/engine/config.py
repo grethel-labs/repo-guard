@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from typing import Any, Literal
 
@@ -40,10 +41,13 @@ def renovate_config(
     report_path: str,
     findings: Iterable[Finding] = (),
     direct: Iterable[tuple[str, str]] = (),
+    branches: Iterable[str] = (),
+    default_branch: str = "",
 ) -> dict[str, Any]:
     """``direct`` names the (ecosystem, name) pairs Renovate itself can update.
 
     A finding in any other package can only be fixed by renewing the lock file.
+    ``branches`` are watched besides the default branch and get updates of their own.
     """
     direct_set = set(direct)
     vulnerable = sorted({(f.package.ecosystem, f.package.name) for f in findings})
@@ -69,6 +73,13 @@ def renovate_config(
         "reportType": "file",
         "reportPath": report_path,
         "persistRepoData": False,
+        # Renovate's own defaults, written down because they matter here: nothing the
+        # repository brings along is run, neither install scripts nor its build wrappers.
+        "allowScripts": False,
+        "allowPlugins": False,
+        "allowedCommands": [],
+        "allowedUnsafeExecutions": ["gradleWrapper"] if policy.build_wrappers else [],
+        "exposeAllEnv": False,
         "prHourlyLimit": 0,
         "prConcurrentLimit": policy.max_open_changes,
         "labels": ["dependencies"],
@@ -82,6 +93,15 @@ def renovate_config(
             "dependencyDashboard": {"enabled": False},
         },
     }
+    if watched := sorted(set(branches)):
+        config["force"]["baseBranchPatterns"] = ["$default", *watched]
+        # The forced prefix takes the place of Renovate's own one per base branch. Without
+        # this, the same update for two bases would share one branch. Those for the default
+        # branch keep their names, so that their pull requests stay when others are added.
+        config["force"]["additionalBranchPrefix"] = (
+            f"{{{{#if (equals baseBranch {json.dumps(default_branch)})}}}}{{{{else}}}}"
+            "{{{baseBranch}}}-{{/if}}"
+        )
     if policy.minimum_release_age_days:
         config["minimumReleaseAge"] = f"{policy.minimum_release_age_days} days"
     if any(pair not in direct_set for pair in vulnerable):

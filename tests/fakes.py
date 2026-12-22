@@ -16,6 +16,7 @@ from repo_guard.platforms.base import (
     PlatformError,
     PullRequest,
     RepositoryInfo,
+    StatusState,
 )
 from repo_guard.vulns.osv import OsvError
 
@@ -47,6 +48,8 @@ class FakePlatform:
         self.merge_answers: list[MergeResult] = []
         self.created: list[tuple[str, str, str]] = []
         self.down = False
+        self.heads: dict[str, str] = {"main": "main-1"}
+        self.statuses: list[tuple[str, str, str, str]] = []
         self.clone_url = f"https://git.example/{full_name}.git"
         self.git_credential = Credential("repo-guard", "one-repository-token")
         self.branch_head: Callable[[str], str] | None = None  # follow a real git server
@@ -85,6 +88,17 @@ class FakePlatform:
             pull.head_sha,
             PrState.CLOSED,
         )
+
+    async def resolve(self, ref: str) -> str:
+        self._check()
+        if ref not in self.heads:
+            raise PlatformError(404, f"no commit for {ref}")
+        return self.heads[ref]
+
+    async def set_status(
+        self, sha: str, context: str, state: StatusState, description: str, url: str
+    ) -> None:
+        self.statuses.append((sha, context, state, description))
 
     def set_ci(self, sha: str, state: str) -> None:
         self.ci[sha] = CiStatus((CiCheck("test", CiState(state)),))
@@ -166,6 +180,7 @@ class FakePlatform:
 class FakeOsv:
     def __init__(self) -> None:
         self.answers: list[Finding] = []
+        self.by_version = False  # answer only for the versions that were asked about
         self.fails = False
         self.asked: list[Package] = []
 
@@ -176,6 +191,9 @@ class FakeOsv:
         if self.fails:
             raise OsvError("no answer")
         self.asked = list(packages)
+        if self.by_version:
+            asked = {(p.name, p.version) for p in self.asked}
+            return [f for f in self.answers if (f.package.name, f.package.version) in asked]
         return self.answers
 
     async def aclose(self) -> None:

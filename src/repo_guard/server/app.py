@@ -13,10 +13,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from repo_guard import __version__
-from repo_guard.server import api, runner_api
+from repo_guard.server import api, local_runner, runner_api, runs_api
 from repo_guard.server.auth import LoginGuard
 from repo_guard.server.pipeline import Pipeline
+from repo_guard.server.setup_code import SetupCode
 from repo_guard.server.state import AppState
+from repo_guard.wire import Authority
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +41,12 @@ def create_app(
     pipeline: Pipeline | None = None,
     tick_seconds: float = 10.0,
     static_dir: Path = STATIC_DIR,
+    setup_code: SetupCode | None = None,
+    authority: Authority | None = None,
 ) -> FastAPI:
-    """``tick_seconds`` of 0 leaves the clock off; tests then call ``tick`` themselves."""
+    """``tick_seconds`` of 0 leaves the clock off; tests then call ``tick`` themselves.
+
+    ``authority`` is handed to a runner that shares a token with this server."""
     flow = pipeline or Pipeline(state)
 
     @contextlib.asynccontextmanager
@@ -65,6 +71,8 @@ def create_app(
     app.state.app = state
     app.state.pipeline = flow
     app.state.login_guard = LoginGuard(state.clock)
+    app.state.setup_code = setup_code
+    app.state.authority = authority
 
     @app.middleware("http")
     async def guard(
@@ -86,7 +94,9 @@ def create_app(
 
     app.include_router(api.public)
     app.include_router(api.router)
+    app.include_router(runs_api.router)
     app.include_router(runner_api.router)
+    app.include_router(local_runner.router)
     if (static_dir / "index.html").is_file():
         _serve_web_app(app, static_dir)
     return app

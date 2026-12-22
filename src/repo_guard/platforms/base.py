@@ -5,13 +5,15 @@ from __future__ import annotations
 import ssl
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 
 from repo_guard.domain import CiState, PlatformKind, PrState
 
 MAX_PAGES = 20
+MAX_STATUS_CHARS = 140  # GitHub refuses longer descriptions
+StatusState = Literal["pending", "success", "failure", "error"]
 TIMEOUT = httpx.Timeout(30.0)
 
 
@@ -113,6 +115,14 @@ class Platform(Protocol):
         ...
 
     async def pull_request(self, number: int) -> PullRequest: ...
+
+    async def resolve(self, ref: str) -> str:
+        """The commit a branch, a tag or a commit id points to."""
+        ...
+
+    async def set_status(
+        self, sha: str, context: str, state: StatusState, description: str, url: str
+    ) -> None: ...
 
     async def ci_status(self, sha: str) -> CiStatus: ...
 

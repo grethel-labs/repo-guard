@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from repo_guard.runner.renovate import run_renovate
+from open_cage import OpenCage
+from repo_guard.runner.renovate import platform_hosts, run_renovate
 from repo_guard.wire import GitCredential, RenovateBody
 
 # A program that writes the environment it was started with, as Renovate's report.
@@ -22,6 +23,7 @@ DUMP = (
 async def _environment(work: Path) -> dict[str, str]:
     body = RenovateBody(config={"platform": "forgejo"}, github_com_token="")
     report = await run_renovate(
+        OpenCage(Path("relay")),
         [sys.executable, "-c", DUMP],
         body,
         GitCredential(username="repo-guard", token="tok-1234"),
@@ -61,3 +63,16 @@ async def test_nothing_else_of_the_runner_reaches_renovate(
     assert seen["RENOVATE_TOKEN"] == "tok-1234"  # the order's own, not the runner's
     assert "GITHUB_COM_TOKEN" not in seen
     assert json.dumps(seen).count("do-not-pass") == 0
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("https://api.github.com/", ["api.github.com:443"]),
+        ("http://192.168.1.5:3000/api/v1/", ["192.168.1.5:3000"]),
+        ("http://git.lan/api/v4/", ["git.lan:80"]),
+        ("", []),
+    ],
+)
+def test_only_the_platform_may_be_in_the_local_network(endpoint: str, expected: list[str]) -> None:
+    assert platform_hosts({"endpoint": endpoint}) == expected

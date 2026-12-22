@@ -1,10 +1,11 @@
 import asyncio
+import ssl
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 
-from repo_guard.runner.proxy import AllowlistProxy, Resolver, is_public
+from repo_guard.runner.proxy import AllowlistProxy, Resolver, is_public, registry_hosts, server_name
 
 
 class Origin:
@@ -149,6 +150,16 @@ async def test_after_stop_nothing_gets_out(socket_path: Path) -> None:
         await asyncio.open_unix_connection(str(socket_path))
 
 
+async def test_a_long_path_is_no_problem(tmp_path: Path) -> None:
+    folder = tmp_path / ("deep" * 40)
+    folder.mkdir()
+    proxy = AllowlistProxy(folder / "proxy.sock")
+    await proxy.start()
+    assert (folder / "proxy.sock").is_socket()
+    await proxy.stop()
+    assert not (folder / "proxy.sock").exists()
+
+
 async def test_garbage_is_answered_with_an_error(socket_path: Path) -> None:
     proxy = AllowlistProxy(socket_path)
     await proxy.start()
@@ -164,3 +175,94 @@ def test_private_addresses(address: str) -> None:
 
 def test_public_address() -> None:
     assert is_public("104.16.0.35")
+
+
+def greeting(host: str | None) -> bytes:
+    """What a TLS client sends first, made by OpenSSL itself."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = context.wrap_bio(incoming, outgoing, server_hostname=host)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    return outgoing.read()
+
+
+def test_the_name_in_a_tls_greeting() -> None:
+    assert server_name(greeting("Registry.npmjs.org")) == "registry.npmjs.org"
+    assert server_name(greeting(None)) == ""
+    assert server_name(b"GET / HTTP/1.1\r\n\r\n") == ""
+    hello = greeting("pypi.org")
+    assert all(server_name(hello[:end]) in ("", "pypi.org") for end in range(len(hello)))
+
+
+@pytest.fixture
+async def registry(
+    socket_path: Path, origin: Origin, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AllowlistProxy]:
+    """A proxy with one listed host, which resolves to the local stand-in."""
+    monkeypatch.setattr("repo_guard.runner.proxy.ALLOWED_PORTS", {origin.port})
+    monkeypatch.setattr("repo_guard.runner.proxy.is_public", lambda _address: True)
+    proxy = AllowlistProxy(socket_path, hosts=["pypi.org"], resolver=resolver_to("127.0.0.1"))
+    await proxy.start()
+    yield proxy
+    await proxy.stop()
+
+
+async def test_a_tunnel_must_greet_the_host_it_was_opened_for(
+    socket_path: Path, origin: Origin, registry: AllowlistProxy
+) -> None:
+    connect = f"CONNECT pypi.org:{origin.port} HTTP/1.1\r\n\r\n".encode()
+    assert (await ask(socket_path, connect, then=greeting("pypi.org"))).startswith(b"pong:")
+    assert len(origin.requests) == 1
+
+    for first in (greeting("other-customer.example"), greeting(None), b"\x17\x03\x03\x00\x01x"):
+        assert await ask(socket_path, connect, then=first) == b""
+    assert len(origin.requests) == 1  # nothing of these reached the host
+    assert registry.refused == [f"pypi.org:{origin.port}"] * 3
+
+
+async def test_the_host_header_is_the_checked_host(
+    socket_path: Path, origin: Origin, registry: AllowlistProxy
+) -> None:
+    request = (
+        f"GET http://pypi.org:{origin.port}/simple/ HTTP/1.1\r\nHost: other.example\r\n\r\n"
+        "GET http://other.example/ HTTP/1.1\r\nHost: other.example\r\n\r\n"
+    )
+    answer = await ask(socket_path, request.encode())
+    assert answer.count(b"HTTP/1.1") == 1
+    [seen] = origin.requests
+    assert f"Host: pypi.org:{origin.port}".encode() in seen
+    assert b"other.example" not in seen
+
+
+async def test_a_body_of_unknown_length_is_refused(
+    socket_path: Path, origin: Origin, registry: AllowlistProxy
+) -> None:
+    request = f"POST http://pypi.org:{origin.port}/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert (await ask(socket_path, request.encode())).startswith(b"HTTP/1.1 411")
+    assert origin.requests == []
+
+
+async def test_open_to_the_public_but_not_to_the_local_network(
+    socket_path: Path, origin: Origin
+) -> None:
+    proxy = AllowlistProxy(
+        socket_path,
+        hosts=(),
+        local_hosts=[f"forge.lan:{origin.port}"],
+        resolver=resolver_to("127.0.0.1"),
+        any_public=True,
+    )
+    await proxy.start()
+    allowed = f"GET http://forge.lan:{origin.port}/api HTTP/1.1\r\n\r\n"
+    assert (await ask(socket_path, allowed.encode())).endswith(b"ok")
+    for target in ("forge.lan:443", "router.lan:80", f"router.lan:{origin.port}"):
+        answer = await ask(socket_path, f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
+        assert answer.startswith(b"HTTP/1.1 403")
+    await proxy.stop()
+
+
+def test_a_guess_opens_only_its_own_registries() -> None:
+    assert registry_hosts(["pypi"]) == ("pypi.org", "files.pythonhosted.org")
+    assert set(registry_hosts(["npm", "pypi"])) < set(registry_hosts(()))

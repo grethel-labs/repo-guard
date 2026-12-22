@@ -6,6 +6,7 @@ import base64
 import hashlib
 import os
 import secrets
+import tempfile
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -17,6 +18,26 @@ _KEY_BYTES = 32
 
 class SecretError(Exception):
     """A stored secret could not be opened with this key."""
+
+
+def write_private(path: Path, text: str, *, replace: bool = True) -> None:
+    """Writes a file only its owner can read, whole or not at all.
+
+    A full disk or a crash in between leaves the file as it was, never half a key.
+    """
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # mode 0600
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if replace:
+            temporary.replace(path)
+        else:
+            os.link(temporary, path)  # refuses when somebody else was faster
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class SecretBox:
@@ -32,9 +53,8 @@ class SecretBox:
         """Reads the key file, creating it (mode 0600) at the first start."""
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(base64.b64encode(secrets.token_bytes(_KEY_BYTES)) + b"\n")
+            key_text = base64.b64encode(secrets.token_bytes(_KEY_BYTES)).decode() + "\n"
+            write_private(path, key_text, replace=False)
         try:
             key = base64.b64decode(path.read_bytes().strip(), validate=True)
         except ValueError as error:

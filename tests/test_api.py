@@ -39,7 +39,7 @@ class Server:
             self.clock,
             platforms=self.platform,
             models=lambda *_a, **_k: self.model,
-            osv=FakeOsv(),  # type: ignore[arg-type]
+            osv=FakeOsv(),
         )
         self.app = create_app(self.state, tick_seconds=0, static_dir=tmp_path / "none")
         self.pipeline = self.app.state.pipeline
@@ -133,7 +133,9 @@ async def test_a_session_changes_things_only_with_the_apps_header(server: Server
         token = made.json()["token"]
 
     async with server.client(Authorization=f"Bearer {token}") as script:
-        assert (await script.get("/api/v1/tokens")).json() == [{"id": 1, "name": "ci"}]
+        assert (await script.get("/api/v1/tokens")).json() == [
+            {"id": 1, "name": "ci", "repositories": None}
+        ]
         assert (await script.post("/api/v1/runners", json={"name": "r1"})).status_code == 201
     async with server.client(Authorization="Bearer rgt_wrong") as stranger:
         assert (await stranger.get("/api/v1/tokens")).status_code == 401

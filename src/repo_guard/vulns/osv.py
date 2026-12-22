@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import ssl
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -19,6 +19,12 @@ PUBLIC_OSV = "https://api.osv.dev"
 
 class OsvError(Exception):
     """The vulnerability source did not answer as the OSV API does."""
+
+
+class VulnerabilitySource(Protocol):
+    async def findings(self, packages: Iterable[Package]) -> list[Finding]: ...
+
+    async def aclose(self) -> None: ...
 
 
 class OsvClient:

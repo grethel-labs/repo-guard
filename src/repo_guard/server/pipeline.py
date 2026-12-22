@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import logging
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
@@ -57,6 +57,7 @@ from repo_guard.platforms.base import (
 from repo_guard.policy import Policy, is_ci_file
 from repo_guard.secretbox import SecretError
 from repo_guard.server.comment import MARKER, render_comment
+from repo_guard.server.commit_checks import CommitChecks
 from repo_guard.server.state import AppState, StateError
 from repo_guard.store import Change, Fact, Job, Repository
 from repo_guard.vulns.ecosystems import ecosystem_for
@@ -65,15 +66,16 @@ from repo_guard.vulns.sbom import packages_from_cyclonedx
 from repo_guard.wire import (
     AgentBody,
     AgentResult,
+    CheckBody,
     CheckOutcome,
     ChecksSpec,
     Completion,
     GitCredential,
     Order,
-    RenovateBody,
     RepositoryRef,
     RevertBody,
     RevertResult,
+    ScanBody,
     ScanResult,
     UpdateResult,
     VerifyBody,
@@ -91,6 +93,10 @@ REVIEW = "review:"
 REVERT_PREFIX = BRANCH_PREFIX + "revert-"
 CONFLICT_GRACE = timedelta(minutes=2)
 PUSH_GRACE = timedelta(minutes=5)
+LOOK_AGAIN = timedelta(seconds=20)
+SCAN_AFTER_MERGE = timedelta(minutes=2)  # several merges in a row get one scan
+PUSH_SCAN_GAP = timedelta(minutes=30)
+NOT_FOUND = 404
 MAX_FACT_LOG_CHARS = 20_000
 MAX_STEPS_PER_ADVANCE = 8
 OPEN_STATES = (
@@ -113,10 +119,12 @@ class Pipeline:
     ) -> None:
         self._state = state
         self._store = state.store
+        self._checks = CommitChecks(state)
         self._watch_every = watch_every
         self._stale_after = stale_after
         self._locks: dict[int, asyncio.Lock] = {}
         self._watched_at = state.clock() - watch_every
+        self._soon: dict[int, datetime] = {}  # changes that only wait for the platform
 
     # --- the clock ------------------------------------------------------------------
 
@@ -126,12 +134,51 @@ class Pipeline:
             await self._dispatch(job, Completion(ok=False, error="the runner stopped answering"))
         self._queue_scans()
         now = self._state.clock()
+        for change_id in [known for known, at in self._soon.items() if at <= now]:
+            del self._soon[change_id]
+            await self.advance(change_id)
         if now - self._watched_at < self._watch_every:
             return
         self._watched_at = now
         for change in self._store.changes(states=OPEN_STATES):
             await self.advance(change.id)
         await self._watch_merges()
+        await self._watch_branches()
+
+    async def _watch_branches(self) -> None:
+        """Queues a scan soon after a watched branch moved, but not after every push."""
+        now = self._state.clock()
+        for repository in self._store.repositories():
+            if not repository.enabled or not self._policy(repository).scan_on_push:
+                continue
+            if repository.last_scan_at is None or now - repository.last_scan_at < PUSH_SCAN_GAP:
+                continue
+            try:
+                heads = await self._heads(repository)
+            except OUTSIDE_ERRORS as error:
+                log.warning("%s: its branches were not read: %s", repository.full_name, error)
+                continue
+            if heads == repository.heads:
+                continue
+            self._store.update_repository(repository.id, heads=heads)
+            if repository.heads and self.queue_scan(repository):
+                moved = sorted(b for b, sha in heads.items() if repository.heads.get(b) != sha)
+                text = f"new commits on {', '.join(moved) or 'the watched branches'}"
+                self._store.add_event(repository.id, "scan", text)
+
+    async def _heads(self, repository: Repository) -> dict[str, str]:
+        platform = self._state.platform(repository)
+        heads: dict[str, str] = {}
+        try:
+            for branch in (repository.default_branch, *repository.branches):
+                try:
+                    heads[branch] = await platform.resolve(branch)
+                except PlatformError as error:
+                    if error.status != NOT_FOUND:
+                        raise
+        finally:
+            await platform.aclose()
+        return heads
 
     def _queue_scans(self) -> None:
         for repository in self._store.repositories_due():
@@ -203,9 +250,15 @@ class Pipeline:
                 report_path="",  # the runner knows where its files are
                 findings=findings if job.kind is JobKind.UPDATE else (),
                 direct=[(pair[0], pair[1]) for pair in job.payload.get("direct", [])],
+                branches=repository.branches,
+                default_branch=repository.default_branch,
             )
             token = self._state.secret_setting("renovate_github_token")
-            return RenovateBody(config=config, github_com_token=token).model_dump()
+            return ScanBody(
+                config=config, github_com_token=token, branches=list(repository.branches)
+            ).model_dump()
+        if job.kind is JobKind.CHECK:
+            return CheckBody(sha=job.payload["sha"], base_sha=job.payload["base_sha"]).model_dump()
         change = self._change(job)
         if job.kind is JobKind.VERIFY:
             return VerifyBody(
@@ -225,6 +278,7 @@ class Pipeline:
                 checks=checks,
             ).model_dump()
         return RevertBody(
+            base=change.base,
             merge_sha=change.merge_sha,
             branch=f"{REVERT_PREFIX}{change.number}",
             title=f'Revert "{change.title}"',
@@ -247,6 +301,7 @@ class Pipeline:
             JobKind.VERIFY: self._verify_done,
             JobKind.AGENT: self._agent_done,
             JobKind.REVERT: self._revert_done,
+            JobKind.CHECK: self._checks.done,
         }
         try:
             await handlers[job.kind](job, completion)
@@ -270,19 +325,32 @@ class Pipeline:
             return
         packages = _inventory(report.packages, result.sbom)
         problem = ""  # an error of this scan; a note about reduced depth is not one
+        inventories = {"": packages}
+        for branch, sbom in result.branch_sboms.items():
+            if branch in repository.branches:
+                inventories[branch] = _inventory((), sbom)
         client = self._state.osv_client()
+        found = 0
         try:
-            findings = await client.findings(packages)
+            by_branch = {b: await client.findings(p) for b, p in inventories.items()}
         except OsvError as error:
             problem = f"the vulnerability lookup failed, earlier findings are kept: {error}"
         else:
-            self._store.replace_inventory(repository.id, packages, findings)
-            text = f"{len(packages)} packages, {len(findings)} known vulnerabilities"
+            for branch, findings in by_branch.items():
+                self._store.replace_inventory(repository.id, inventories[branch], findings, branch)
+                found += len(findings)
+            self._store.keep_branches(repository.id, repository.branches)
+            text = f"{len(packages)} packages, {found} known vulnerabilities"
+            if len(inventories) > 1:
+                text += f" on {len(inventories)} branches"
             self._store.add_event(
                 repository.id, "scan", f"{text} ({result.note})" if result.note else text
             )
         finally:
             await client.aclose()
+        if result.missing_branches:
+            names = ", ".join(result.missing_branches)
+            problem = "; ".join(p for p in (problem, f"not looked at: {names}") if p)
         self._store.update_repository(repository.id, has_ci=result.has_ci, last_error=problem)
         direct = sorted({(package.ecosystem, package.name) for package in report.packages})
         self._store.enqueue(JobKind.UPDATE, repository.id, {"direct": [list(p) for p in direct]})
@@ -437,7 +505,7 @@ class Pipeline:
         try:
             pull_request = await platform.create_pull_request(
                 f"{REVERT_PREFIX}{change.number}",
-                repository.default_branch,
+                change.base or repository.default_branch,
                 f'Revert "{change.title}"',
                 f"The pipeline of the default branch failed after #{change.number} was merged "
                 f"by repo-guard. This reverts commit {change.merge_sha}.\n\n"
@@ -487,6 +555,7 @@ class Pipeline:
         now = self._state.clock()
         if self._push_not_shown(change, pull_request):
             self._set(change, ChangeState.WAITING, "the platform has not shown the agent's push")
+            self._soon[change.id] = now + LOOK_AGAIN
             return False
         change = self._record(repository, pull_request)
         if pull_request.state is not PrState.OPEN:
@@ -494,6 +563,7 @@ class Pipeline:
             return False
         if pull_request.conflicted and now - change.head_since < CONFLICT_GRACE:
             self._set(change, ChangeState.WAITING, "the platform is still checking the branch")
+            self._soon[change.id] = now + LOOK_AGAIN
             return False
         policy = self._state.policy(repository)
         files = await platform.changed_files(change.number)
@@ -707,6 +777,11 @@ class Pipeline:
             post_merge="watching" if watching and merge_sha else "",
         )
         self._event(change, "merge", f"{text} as {merge_sha[:10]}")
+        # What the merge fixed should not be listed until the next scan by the clock.
+        soon = self._state.clock() + SCAN_AFTER_MERGE
+        repository = self._repository(change.repository_id)
+        if repository.next_scan_at is None or repository.next_scan_at > soon:
+            self._store.update_repository(repository.id, next_scan_at=soon)
 
     def _finish(self, change: Change, pull_request: PullRequest) -> None:
         if pull_request.state is PrState.MERGED:
@@ -754,6 +829,7 @@ class Pipeline:
             title=pull_request.title,
             url=pull_request.url,
             head_sha=pull_request.head_sha,
+            base=pull_request.base,
         )
         if known and known.head_sha != pull_request.head_sha:
             self._store.update_change(change.id, tester_done=False, rounds=0)

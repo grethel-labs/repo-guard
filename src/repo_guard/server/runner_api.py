@@ -39,7 +39,7 @@ async def claim(request: Request, hello: Hello, runner: CallingRunner) -> Order 
     state: AppState = request.app.state.app
     pipeline: Pipeline = request.app.state.pipeline
     state.store.runner_seen(runner.id, hello.version[:40])
-    job = state.store.claim(runner.id)
+    job = state.store.claim(runner.id, checks_only=hello.checks_only)
     if job is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     try:
@@ -69,8 +69,9 @@ async def ask_model(
     job = _held(request, runner, job_id)
     if job.kind is not JobKind.AGENT:
         raise HTTPException(status.HTTP_409_CONFLICT, "this job has no agent")
-    if state.store.count_model_call(job.id) > MAX_MODEL_CALLS_PER_JOB:
+    if job.model_calls >= MAX_MODEL_CALLS_PER_JOB:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "the job used up its model calls")
+    state.store.count_model_call(job.id)
     role = AgentRole(job.payload["role"])
     try:
         model = state.model(role)

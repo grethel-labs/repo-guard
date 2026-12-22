@@ -2,17 +2,23 @@
 
 Renovate is a separate program with its own licence (AGPL-3.0). repo-guard starts
 it unchanged, gives it a configuration file and reads the report it writes.
+
+It runs in the cage (``cage.py``): to renew a lock file it starts package managers on
+the repository's files, and some of those evaluate what they read (a Gemfile is Ruby).
+So it sees neither the runner's own keys nor the local network, and it only holds the
+credential of the one connection it works for.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from repo_guard.runner.cage import Cage, CageError
 from repo_guard.wire import GitCredential, RenovateBody
 
 RENOVATE_SECONDS = 45 * 60
@@ -41,6 +47,7 @@ class RenovateError(Exception):
 
 
 async def run_renovate(
+    cage: Cage,
     command: Sequence[str],
     body: RenovateBody,
     credential: GitCredential,
@@ -79,35 +86,20 @@ async def run_renovate(
         environment["NODE_EXTRA_CA_CERTS"] = str(ca_file)
         environment["GIT_SSL_CAINFO"] = str(ca_file)
     (work / "home").mkdir(exist_ok=True)
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        cwd=work,
-        env=environment,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    assert process.stdout is not None
-    tail: list[str] = []
-
-    async def read() -> None:
-        assert process.stdout is not None
-        async for raw in process.stdout:
-            line = raw.decode(errors="replace")
-            tail.append(line)
-            del tail[:-40]
-            if on_output:
-                on_output(line)
-
     try:
-        await asyncio.wait_for(asyncio.gather(read(), process.wait()), seconds)
-    except TimeoutError as error:
-        process.kill()
-        await process.wait()
-        raise RenovateError(f"Renovate did not finish in {seconds // 60} minutes") from error
+        outcome = await cage.run(
+            command,
+            work,
+            environment,
+            seconds=seconds,
+            network_hosts=platform_hosts(body.config),
+            on_output=on_output,
+        )
+    except CageError as error:
+        raise RenovateError(str(error)) from error
     if not report.is_file():
-        last = "".join(tail).strip()[-1500:]
-        raise RenovateError(f"Renovate (exit {process.returncode}) left no report: {last}")
+        last = outcome.tail.strip()[-1500:]
+        raise RenovateError(f"Renovate (exit {outcome.exit_code}) left no report: {last}")
     try:
         data = json.loads(report.read_text())
     except ValueError as error:
@@ -115,3 +107,12 @@ async def run_renovate(
     if not isinstance(data, dict):
         raise RenovateError("Renovate's report is not an object")
     return data
+
+
+def platform_hosts(config: dict[str, Any]) -> list[str]:
+    """The platform's own address, which may be in the local network."""
+    address = urlsplit(str(config.get("endpoint", "")))
+    if not address.hostname:
+        return []
+    port = address.port or (80 if address.scheme == "http" else 443)
+    return [f"{address.hostname}:{port}"]

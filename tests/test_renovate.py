@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,8 +13,8 @@ FIXTURE = Path(__file__).parent / "fixtures/renovate/update-report.json"
 LODASH = Package("npm", "lodash", "4.17.20")
 
 
-def config(**over: object) -> dict[str, object]:
-    arguments: dict[str, object] = {
+def config(**over: Any) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
         "kind": PlatformKind.FORGEJO,
         "base_url": "https://git.example",
         "full_name": "acme/app",
@@ -22,7 +23,7 @@ def config(**over: object) -> dict[str, object]:
         "report_path": "/tmp/report.json",
         **over,
     }
-    return renovate_config(**arguments)  # type: ignore[arg-type]
+    return renovate_config(**arguments)
 
 
 def test_a_repository_cannot_turn_on_automerge_or_move_the_branches() -> None:

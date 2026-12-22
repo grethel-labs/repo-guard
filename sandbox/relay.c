@@ -5,13 +5,16 @@
  * it and passes every connection to a Unix socket that the runner mounts into the
  * container. Behind that socket is the runner's proxy, which decides what may pass.
  *
- * usage: relay <unix-socket> <port>
+ * usage: relay [--background] <unix-socket> <port>
  *
- * It runs as the first process of the container and never exits by itself.
+ * It runs as the first process of the container and never exits by itself. With
+ * --background it returns once the port is open and goes on in a process of its own,
+ * so that a program started after it never finds the port closed.
  * Build: cc -static -O2 -Wall -Wextra -o relay relay.c
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -71,8 +74,13 @@ static int connect_upstream(const char *path) {
 }
 
 int main(int argc, char **argv) {
+  int background = argc > 1 && strcmp(argv[1], "--background") == 0;
+  if (background) {
+    argc--;
+    argv++;
+  }
   if (argc != 3) {
-    fprintf(stderr, "usage: relay <unix-socket> <port>\n");
+    fprintf(stderr, "usage: relay [--background] <unix-socket> <port>\n");
     return 2;
   }
   int port = atoi(argv[2]);
@@ -91,6 +99,21 @@ int main(int argc, char **argv) {
       bind(listener, (struct sockaddr *)&address, sizeof address) < 0 || listen(listener, 64) < 0) {
     perror("relay: listen");
     return 1;
+  }
+  if (background) {
+    pid_t server = fork();
+    if (server < 0) {
+      perror("relay: fork");
+      return 1;
+    }
+    if (server > 0) return 0;
+    /* Whoever reads the program's output must not wait for the relay to close it. */
+    int nothing = open("/dev/null", O_RDWR);
+    if (nothing >= 0) {
+      dup2(nothing, STDIN_FILENO);
+      dup2(nothing, STDOUT_FILENO);
+      dup2(nothing, STDERR_FILENO);
+    }
   }
   for (;;) {
     int client = accept(listener, NULL, NULL);

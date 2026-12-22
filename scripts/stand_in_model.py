@@ -5,7 +5,7 @@ as a tester it writes one small test and runs the checks. It shows that requests
 tools, commits and verdicts travel the whole way; it says nothing about how well a
 real model does the work.
 
-usage: stand_in_model.py [port]
+usage: stand_in_model.py [port [address]]
 """
 
 from __future__ import annotations
@@ -89,13 +89,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        sys.stderr.write(f"stand-in model: {format % args}\n")
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        sys.stderr.write(f"stand-in model: {self.requestline} {code}\n")
 
 
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8090
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    host = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

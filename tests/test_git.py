@@ -152,7 +152,9 @@ def test_branch_names_that_could_be_options_or_tricks_are_refused(name: str) -> 
 
 def test_usual_branch_names_and_commit_ids_pass() -> None:
     assert check_branch("repo-guard/lodash-4.x") == "repo-guard/lodash-4.x"
-    assert check_sha("0123abc") == "0123abc"
+    assert check_sha("0123abcd" * 5) == "0123abcd" * 5
+    with pytest.raises(GitError):
+        check_sha("0123abc")  # a short id can come to mean another commit
     with pytest.raises(GitError):
         check_sha("HEAD~1")
     with pytest.raises(GitError):

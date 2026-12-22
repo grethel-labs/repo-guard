@@ -2,19 +2,63 @@
 
 from __future__ import annotations
 
+import hmac
 import ssl
 
 import httpx
+from cryptography import x509
 
 from repo_guard import __version__
 from repo_guard.ai.chat import ChatReply, ChatRequest, ModelError
-from repo_guard.wire import Completion, Order
+from repo_guard.wire import Completion, Hello, Order, authority_proof
 
 MODEL_SECONDS = 900.0
 
 
 class ServerError(Exception):
     """The server could not be reached or refused the runner."""
+
+
+class ProofError(ServerError):
+    """The server that answered does not know this runner's token. Waiting will not help."""
+
+
+def fetch_authority(
+    base_url: str, token: str, *, transport: httpx.BaseTransport | None = None
+) -> str:
+    """The authority of the server beside this runner.
+
+    It is fetched once, before anything else is sent, and without checking the server's
+    certificate: that is what it is for. What makes it trustworthy is the proof, which
+    only who holds the runner's token can make. The token itself is not sent. From then
+    on the runner trusts this authority and nothing else.
+    """
+    unchecked = ssl.create_default_context()
+    unchecked.check_hostname = False
+    unchecked.verify_mode = ssl.CERT_NONE  # the proof below takes the place of the check
+    url = base_url.rstrip("/") + "/runner/v1/authority"
+    try:
+        with httpx.Client(verify=unchecked, transport=transport, timeout=10.0) as client:
+            response = client.get(url, headers={"User-Agent": f"repo-guard/{__version__}"})
+    except httpx.HTTPError as error:
+        raise ServerError(f"the server did not answer: {error}") from error
+    if response.status_code != httpx.codes.OK:
+        raise ServerError(f"the server hands out no authority ({response.status_code})")
+    try:
+        body = response.json()
+        ca_pem, proof = str(body["ca_pem"]), str(body["proof"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise ServerError("the server's answer about its authority is unreadable") from error
+    if not ca_pem.isascii() or not hmac.compare_digest(proof, authority_proof(token, ca_pem)):
+        raise ProofError("the authority's proof does not match this runner's token")
+    try:
+        certificate = x509.load_pem_x509_certificate(ca_pem.encode("ascii"))
+        constraints = certificate.extensions.get_extension_for_class(x509.BasicConstraints)
+    except (ValueError, x509.ExtensionNotFound) as error:
+        raise ProofError("what the server handed out is not an authority") from error
+    if not constraints.value.ca:
+        raise ProofError("what the server handed out is not an authority")
+    return ca_pem
 
 
 class ServerClient:
@@ -49,8 +93,9 @@ class ServerClient:
             raise ServerError("the server does not accept this runner's token")
         return response
 
-    async def claim(self) -> Order | None:
-        response = await self._post("claim", {"version": __version__})
+    async def claim(self, *, checks_only: bool = False) -> Order | None:
+        hello = Hello(version=__version__, checks_only=checks_only)
+        response = await self._post("claim", hello.model_dump())
         if response.status_code == httpx.codes.NO_CONTENT:
             return None
         if response.status_code != httpx.codes.OK:

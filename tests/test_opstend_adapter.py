@@ -41,7 +41,8 @@ def test_its_commands_and_settings_are_accepted_by_the_programs() -> None:
         _parser().parse_args([str(word) for word in service["command"]])
     source = (Path(__file__).parent.parent / "src" / "repo_guard" / "cli.py").read_text()
     known = {f"REPO_GUARD_{name}" for name in re.findall(r'_environment\("([A-Z_]+)"', source)}
+    known |= {"REPO_GUARD_RUNNER_TOKEN", "REPO_GUARD_MODEL", "HOME"}
     names = [setting["env"] for setting in document["settings"]]
-    names += [entry["name"] for service in document["services"] for entry in service["env"]]
+    names += [entry["name"] for service in document["services"] for entry in service.get("env", [])]
     assert names
     assert set(names) <= known

@@ -48,6 +48,11 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
       - run: uv sync --locked
+      - name: bubblewrap, and user namespaces for it
+        run: |
+          sudo apt-get update -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: uv run pytest -m podman
 
   image:
@@ -70,3 +75,21 @@ jobs:
         run: docker run --rm repo-guard:ci version
       - name: Size and user of the image
         run: docker image inspect repo-guard:ci --format '{{.Size}} bytes, user {{.Config.User}}'
+
+  service:
+    name: whole cycle as OpsTend runs it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - run: uv sync --locked
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: podman build --tag repo-guard:ci .
+      # Scan, update, agent, tests, reviews and merge against Forgejo, with a stand-in model.
+      - run: uv run python -u scripts/e2e_service.py --image localhost/repo-guard:ci --minutes 25

@@ -24,7 +24,11 @@ class Limits:
     memory_mb: int = 4096  # 0 leaves the limit out, for hosts that cannot set it
     cpus: float = 2.0
     pids: int = 2048
-    pull_seconds: int = 600
+    pull_seconds: int = 900
+    # The runner is in an unprivileged container itself (as in OpsTend): it has no
+    # subordinate IDs and no cgroups to divide. The outer container's limits hold for
+    # everything in it, and a process limit keeps one sandbox from using them all up.
+    nested: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,8 @@ class PodmanSandbox:
         )
         if code != 0:
             raise SandboxError(f"the image {image} could not be pulled: {_last_line(output)}")
+        # A tag that moved leaves its old image behind without a name. It only takes space.
+        await self._run([self._podman, *_QUIET, "image", "prune", "--force"], 120)
         name = f"rg-{secrets.token_hex(8)}"
         arguments = [
             self._podman,
@@ -89,21 +95,27 @@ class PodmanSandbox:
             "--user=0:0",  # root without capabilities: it owns the workspace and nothing else
             "--security-opt=no-new-privileges",
             "--security-opt=label=disable",
-            f"--pids-limit={self._limits.pids}",
-            f"--cpus={self._limits.cpus}",
+            *self._limit_flags(),
             f"--volume={workspace.resolve()}:{WORKSPACE_DIR}:rw",
             f"--volume={socket_dir.resolve()}:{MOUNT_DIR}/run:ro",
             f"--volume={self._relay}:{MOUNT_DIR}/relay:ro",
             f"--workdir={WORKSPACE_DIR}",
             f"--entrypoint={MOUNT_DIR}/relay",
         ]
-        if self._limits.memory_mb:
-            arguments.append(f"--memory={self._limits.memory_mb}m")
         arguments += [image, f"{MOUNT_DIR}/run/proxy.sock", str(RELAY_PORT)]
         code, output = await self._run(arguments, 120)
         if code != 0:
             raise SandboxError(f"the sandbox did not start: {_last_line(output)}")
         self._name = name
+
+    def _limit_flags(self) -> list[str]:
+        if self._limits.nested:
+            pids = self._limits.pids
+            return ["--cgroups=disabled", "--uts=host", f"--ulimit=nproc={pids}:{pids}"]
+        flags = [f"--pids-limit={self._limits.pids}", f"--cpus={self._limits.cpus}"]
+        if self._limits.memory_mb:
+            flags.append(f"--memory={self._limits.memory_mb}m")
+        return flags
 
     async def exec(
         self,

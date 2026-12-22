@@ -15,6 +15,7 @@ import pytest
 
 from fakes import FakeClock, FakeOsv, FakePlatform
 from git_server import TOKEN, USERNAME, GitServer
+from open_cage import OpenCage
 from repo_guard.domain import AgentRole, ChangeState, JobKind, PlatformKind
 from repo_guard.platforms.base import Credential
 from repo_guard.runner.client import ServerClient
@@ -61,7 +62,7 @@ class Lab:
             self.clock,
             platforms=self.platform,
             models=lambda *_a, **_k: self.model,
-            osv=FakeOsv(),  # type: ignore[arg-type]
+            osv=FakeOsv(),
         )
         connection = self.store.create_connection(
             "forge", PlatformKind.FORGEJO, "https://git.example", "token"
@@ -87,6 +88,7 @@ class Lab:
             self.client,
             tmp_path / "work",
             Tools(
+                cage=OpenCage(Path("relay")),
                 renovate=[sys.executable, str(FIXTURES / "bin" / "fake_renovate.py")],
                 sandbox=lambda: self.sandbox,
                 sbom=None,
@@ -96,7 +98,9 @@ class Lab:
 
     async def run(self, kind: JobKind) -> None:
         queued = [job.kind for job in self.store.active_jobs(repository_id=self.repo)]
-        assert queued[:1] == [kind], queued
+        # A revert goes first, whatever else waits.
+        first = JobKind.REVERT if JobKind.REVERT in queued else queued[0]
+        assert first is kind, queued
         assert await self.runner.run_once() is True
 
     def renovate_runs(self) -> list[dict[str, Any]]:
@@ -112,14 +116,14 @@ async def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     made = Lab(tmp_path, monkeypatch)
     real = os.environ.copy()
 
-    async def passthrough(*arguments: object, **options: object) -> object:
-        options["env"] = {**real, **options.get("env", {})}  # type: ignore[dict-item]
-        return await original(*arguments, **options)  # type: ignore[arg-type]
+    async def passthrough(*arguments: Any, **options: Any) -> Any:
+        options["env"] = {**real, **options.get("env", {})}
+        return await original(*arguments, **options)
 
     import asyncio
 
     original = asyncio.create_subprocess_exec
-    monkeypatch.setattr("repo_guard.runner.renovate.asyncio.create_subprocess_exec", passthrough)
+    monkeypatch.setattr("repo_guard.runner.cage.asyncio.create_subprocess_exec", passthrough)
     yield made
     await made.client.aclose()
     made.git.stop()
@@ -181,7 +185,11 @@ async def test_from_scan_to_merge_with_tests_written_by_the_agent(lab: Lab) -> N
     # The tester's attempt to change product code was refused by the tool.
     assert lab.model.results(2)[0] == ("index.js: the tester may only write test files.", True)
     # Two test runs: the one the agent asked for and the one that decided.
-    assert [command for command, _ in lab.sandbox.commands] == ["npm install", "npm test"] * 2
+    assert [command for command, _ in lab.sandbox.commands] == [
+        "npm install --ignore-scripts",
+        "npm rebuild",
+        "npm test",
+    ] * 2
     assert "written-by-tests" not in lab.git.changed("demo", BRANCH)
 
     # The platform would now show the pushed commit as the head of the pull request.

@@ -7,6 +7,7 @@ import json
 import re
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,6 +17,7 @@ from repo_guard.clock import Clock, utc_now
 from repo_guard.domain import CiState, PlatformKind, PrState
 from repo_guard.platforms.base import (
     MAX_PAGES,
+    MAX_STATUS_CHARS,
     Api,
     ChangedFile,
     CiCheck,
@@ -25,6 +27,7 @@ from repo_guard.platforms.base import (
     PlatformError,
     PullRequest,
     RepositoryInfo,
+    StatusState,
     error_message,
 )
 
@@ -155,6 +158,23 @@ class GitHub:
     async def pull_request(self, number: int) -> PullRequest:
         return _pull_request(await self._get(f"{self._repo}/pulls/{number}"))
 
+    async def resolve(self, ref: str) -> str:
+        return str((await self._get(f"{self._repo}/commits/{quote(ref, safe='')}"))["sha"])
+
+    async def set_status(
+        self, sha: str, context: str, state: StatusState, description: str, url: str
+    ) -> None:
+        await self._api.post(
+            f"{self._repo}/statuses/{sha}",
+            json={
+                "state": state,
+                "context": context,
+                "description": description[:MAX_STATUS_CHARS],
+                **({"target_url": url} if url else {}),
+            },
+            headers=await self._auth(),
+        )
+
     async def ci_status(self, sha: str) -> CiStatus:
         runs = await self._pages(f"{self._repo}/commits/{sha}/check-runs", "check_runs")
         statuses = await self._pages(f"{self._repo}/commits/{sha}/statuses")
@@ -186,7 +206,7 @@ class GitHub:
     async def file(self, path: str, ref: str) -> str | None:
         headers = {**await self._auth(), "Accept": "application/vnd.github.raw+json"}
         return await self._api.text(
-            f"{self._repo}/contents/{path}", params={"ref": ref}, headers=headers
+            f"{self._repo}/contents/{quote(path)}", params={"ref": ref}, headers=headers
         )
 
     async def upsert_comment(self, number: int, marker: str, body: str) -> None:

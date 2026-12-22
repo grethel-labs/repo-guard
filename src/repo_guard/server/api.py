@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from typing import Annotated, Any, Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from repo_guard import __version__
 from repo_guard.ai.chat import PROBLEM_TEXT, ChatRequest, ModelError, user
 from repo_guard.ai.factory import APIS
+from repo_guard.ai.openai import list_models
 from repo_guard.clock import to_text
 from repo_guard.domain import ChangeState, PlatformKind
 from repo_guard.platforms.base import PlatformError
@@ -32,7 +34,8 @@ from repo_guard.server.auth import (
     require_caller,
 )
 from repo_guard.server.pipeline import OPEN_STATES, Pipeline
-from repo_guard.server.state import SECRET_SETTINGS, AppState, Settings, StateError
+from repo_guard.server.setup_code import SetupCode
+from repo_guard.server.state import PROVIDED, SECRET_SETTINGS, AppState, Settings, StateError
 from repo_guard.store import Change, Event, Job, Repository
 from repo_guard.wire import ChecksSpec
 
@@ -79,6 +82,10 @@ class Credentials(_Body):
     password: str = Field(min_length=1, max_length=256)
 
 
+class FirstAccount(Credentials):
+    code: str = Field(default="", max_length=100, description="From the server's log")
+
+
 def _start_session(request: Request, response: Response, state: AppState, user_id: int) -> None:
     token = new_token("rgs")
     state.store.create_session(token_hash(token), user_id, SESSION_LIFETIME)
@@ -101,18 +108,27 @@ async def session(request: Request, state: State) -> dict[str, Any]:
     return {
         "user": found.name if found else None,
         "setup_needed": state.store.user_count() == 0,
+        "setup_code_needed": request.app.state.setup_code is not None,
         "version": __version__,
     }
 
 
 @public.post("/setup", status_code=NO_CONTENT)
-async def setup(request: Request, response: Response, state: State, body: Credentials) -> None:
-    """Makes the first account. Works only while there is none."""
+async def setup(request: Request, response: Response, state: State, body: FirstAccount) -> None:
+    """Makes the first account. Works only while there is none, and with the setup code."""
     if state.store.user_count() > 0:
         raise HTTPException(status.HTTP_409_CONFLICT, "an account exists already")
+    code: SetupCode | None = request.app.state.setup_code
+    if code is not None and not code.matches(body.code):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "the setup code is wrong")
     if len(body.password) < MIN_PASSWORD_LENGTH:
         raise _refused(f"the password needs at least {MIN_PASSWORD_LENGTH} characters")
-    user_id = state.store.create_user(body.name, hash_password(body.password))
+    hashed = await asyncio.to_thread(hash_password, body.password)
+    if state.store.user_count() > 0:  # somebody else was faster while the hash was made
+        raise HTTPException(status.HTTP_409_CONFLICT, "an account exists already")
+    user_id = state.store.create_user(body.name, hashed)
+    if code is not None:
+        code.forget()
     _start_session(request, response, state, user_id)
 
 
@@ -122,9 +138,16 @@ async def login(request: Request, response: Response, state: State, body: Creden
     if guard.blocked(body.name):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many tries; wait a minute")
     found = state.store.user(body.name)
-    # The hash is checked even for an unknown name, so both cases take the same time.
-    stored = found.password_hash if found else hash_password("no such account")
-    if not verify_password(body.password, stored) or found is None:
+    # The hash is checked even for an unknown name, so both cases take the same time. It
+    # is slow on purpose: it runs beside the event loop, and only a few at a time.
+    if not guard.enter():
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many tries; wait a minute")
+    try:
+        stored = found.password_hash if found else guard.nobody
+        matches = await asyncio.to_thread(verify_password, body.password, stored)
+    finally:
+        guard.leave()
+    if not matches or found is None:
         guard.failed(body.name)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "name or password is wrong")
     guard.succeeded(body.name)
@@ -162,6 +185,7 @@ def _change(change: Change, names: dict[int, str]) -> dict[str, Any]:
         "title": change.title,
         "url": change.url,
         "branch": change.branch,
+        "base": change.base,
         "state": change.state.value,
         "reason": change.reason,
         "head_sha": change.head_sha,
@@ -319,6 +343,29 @@ async def models(state: State) -> list[dict[str, Any]]:
     ]
 
 
+@router.get("/models/provided")
+async def provided_model(state: State) -> dict[str, Any]:
+    """The model service the surroundings (OpsTend) provide, and what it offers."""
+    service = state.surroundings.model
+    if service is None:
+        return {"available": False, "url": "", "model": "", "models": [], "detail": ""}
+    endpoint = state.provided_endpoint()
+    found: list[str] = []
+    detail = ""
+    try:
+        found = await list_models(service.url, service.key, service.ca_pem)
+    except ModelError as error:
+        log.warning("the provided model service was not listed: %s", error)
+        detail = PROBLEM_TEXT[error.problem]
+    return {
+        "available": True,
+        "url": service.url,
+        "model": endpoint.model if endpoint else "",
+        "models": found,
+        "detail": detail,
+    }
+
+
 @router.post("/models", status_code=status.HTTP_201_CREATED)
 async def create_model(state: State, body: NewModel) -> dict[str, int]:
     if body.api == "openai" and not body.base_url.startswith(("https://", "http://")):
@@ -347,14 +394,12 @@ async def delete_model(state: State, model_id: int) -> None:
 @router.post("/models/{model_id}/test")
 async def test_model(state: State, model_id: int) -> dict[str, Any]:
     """Sends one short question, to show that address, key and model id fit together."""
-    endpoint = state.store.model(model_id)
+    provided = model_id == PROVIDED
+    endpoint = state.provided_endpoint() if provided else state.store.model(model_id)
     if endpoint is None:
         raise _missing("model")
     try:
-        key = state.box.open(endpoint.secret, f"model:{endpoint.id}") if endpoint.secret else ""
-        model = state.models(
-            endpoint.api, endpoint.base_url, endpoint.model, key=key, ca_pem=endpoint.ca_pem
-        )
+        model = state.client(endpoint)
     except ModelError as error:
         return _model_problem(endpoint.id, error)
     except SecretError:
@@ -384,11 +429,17 @@ class NewRepository(_Body):
     full_name: str = Field(min_length=3, max_length=200, pattern=r"^[^\s/]+(/[^\s/]+)+$")
 
 
+BranchName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$")]
+
+
 class RepositoryChange(_Body):
     enabled: bool | None = None
     policy: dict[str, Any] | None = None
     checks: ChecksSpec | None = None
     clear_checks: bool = False
+    branches: list[BranchName] | None = Field(
+        default=None, max_length=20, description="watched besides the default branch"
+    )
 
 
 def _repository(
@@ -406,6 +457,7 @@ def _repository(
         "effective_policy": _effective_policy(state, repository),
         "checks": repository.checks,
         "default_branch": repository.default_branch,
+        "branches": list(repository.branches),
         "has_ci": repository.has_ci,
         "last_scan_at": to_text(repository.last_scan_at) if repository.last_scan_at else None,
         "next_scan_at": to_text(repository.next_scan_at) if repository.next_scan_at else None,
@@ -483,6 +535,7 @@ async def repository_detail(state: State, repository_id: int) -> dict[str, Any]:
                 "version": finding.package.version,
                 "ecosystem": finding.package.ecosystem,
                 "file": finding.package.package_file,
+                "branch": finding.branch or repository.default_branch,
                 "summary": finding.summary,
                 "severity": finding.severity,
                 "fixed_versions": list(finding.fixed_versions),
@@ -517,6 +570,8 @@ async def change_repository(state: State, repository_id: int, body: RepositoryCh
         fields["checks"] = body.checks.model_dump()
     elif body.clear_checks:
         fields["checks"] = None
+    if body.branches is not None:
+        fields["branches"] = sorted(set(body.branches) - {repository.default_branch})
     state.store.update_repository(repository_id, **fields)
 
 
@@ -593,6 +648,12 @@ class Named(_Body):
     name: str = Field(min_length=1, max_length=64)
 
 
+class NewToken(Named):
+    """With ``repositories`` the token is a pipeline's: it can ask for checks of these."""
+
+    repositories: list[str] | None = Field(default=None, min_length=1, max_length=500)
+
+
 @router.get("/runners")
 async def runners(state: State) -> list[dict[str, Any]]:
     return [
@@ -624,14 +685,21 @@ async def delete_runner(state: State, runner_id: int) -> None:
 
 @router.get("/tokens")
 async def tokens(state: State) -> list[dict[str, Any]]:
-    return [{"id": token_id, "name": name} for token_id, name in state.store.api_tokens()]
+    return [
+        {
+            "id": token.id,
+            "name": token.name,
+            "repositories": None if token.repositories is None else sorted(token.repositories),
+        }
+        for token in state.store.api_tokens()
+    ]
 
 
 @router.post("/tokens", status_code=status.HTTP_201_CREATED)
-async def create_token(state: State, body: Named) -> dict[str, Any]:
+async def create_token(state: State, body: NewToken) -> dict[str, Any]:
     token = new_token("rgt")
     try:
-        token_id = state.store.create_api_token(body.name, token_hash(token))
+        token_id = state.store.create_api_token(body.name, token_hash(token), body.repositories)
     except sqlite3.IntegrityError as error:
         raise _refused("a token with this name exists already") from error
     return {"id": token_id, "token": token}

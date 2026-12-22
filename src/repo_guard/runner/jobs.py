@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import shutil
 from collections.abc import Callable, Sequence
@@ -16,20 +15,24 @@ from repo_guard.ai.chat import ChatModel
 from repo_guard.domain import AgentRole, CheckState, JobKind, UpdateKind, Upgrade
 from repo_guard.engine.config import AGENT_EMAIL, AGENT_NAME
 from repo_guard.policy import has_pipeline
+from repo_guard.runner.cage import Cage, CageError
 from repo_guard.runner.checks import CheckResult, CheckSettings, Sandbox, run_checks
 from repo_guard.runner.detect import detect_checks
-from repo_guard.runner.git import Git
-from repo_guard.runner.proxy import DEFAULT_REGISTRY_HOSTS
+from repo_guard.runner.git import Git, GitError
+from repo_guard.runner.proxy import registry_hosts
 from repo_guard.runner.renovate import run_renovate
+from repo_guard.vulns.sbom import slim
 from repo_guard.wire import (
     AgentBody,
     AgentResult,
+    CheckBody,
     CheckOutcome,
     ChecksSpec,
+    CommitInventory,
     Order,
-    RenovateBody,
     RevertBody,
     RevertResult,
+    ScanBody,
     ScanResult,
     UpdateResult,
     VerifyBody,
@@ -44,11 +47,16 @@ NO_CHECKS = (
 )
 
 
+class CheckUnavailableError(Exception):
+    """The runner cannot answer a pipeline's question; it says why."""
+
+
 @dataclass(frozen=True)
 class Tools:
     """What a runner has at hand, the same for every job."""
 
     renovate: Sequence[str]
+    cage: Cage
     sandbox: Callable[[], Sandbox]
     sbom: Sequence[str] | None  # the command of an SBOM tool that prints CycloneDX, or None
     model: Callable[[int], ChatModel]
@@ -63,6 +71,7 @@ async def run_job(order: Order, work: Path, tools: Tools, log: Callable[[str], N
         JobKind.VERIFY: job.verify,
         JobKind.AGENT: job.agent,
         JobKind.REVERT: job.revert,
+        JobKind.CHECK: job.check_commit,
     }
     return await handlers[order.kind]()
 
@@ -79,10 +88,10 @@ class _Job:
             self._ca_file.write_text(order.repository.ca_pem)
         self._scratch = 0
 
-    def _git(self) -> Git:
+    def _git(self, suffix: str = "") -> Git:
         return Git(
-            self._work / "git",
-            self._work / "tree",
+            self._work / f"git{suffix}",
+            self._work / f"tree{suffix}",
             self._order.repository.clone_url,
             self._order.credential,
             ca_file=self._ca_file,
@@ -90,8 +99,9 @@ class _Job:
         )
 
     async def _renovate(self) -> dict[str, Any]:
-        body = RenovateBody.model_validate(self._order.body)
+        body = ScanBody.model_validate(self._order.body)
         return await run_renovate(
+            self._tools.cage,
             self._tools.renovate,
             body,
             self._order.credential,
@@ -107,35 +117,76 @@ class _Job:
         sbom, note = await self._sbom(git.tree)
         self._log(f"{len(files)} files in the default branch\n")
         report = await self._renovate()
-        return ScanResult(report=report, sbom=sbom, has_ci=has_pipeline(files), note=note)
+        others, missing = await self._other_branches()
+        return ScanResult(
+            report=report,
+            sbom=sbom,
+            has_ci=has_pipeline(files),
+            note=note,
+            branch_sboms=others,
+            missing_branches=missing,
+        )
+
+    async def _other_branches(self) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """The inventories of the watched branches besides the default one."""
+        found: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+        for branch in ScanBody.model_validate(self._order.body).branches:
+            git = self._git(f"-{len(found) + len(missing)}")
+            try:
+                await git.checkout(branch)
+            except GitError as error:
+                self._log(f"{branch}: {error}\n")
+                missing.append(branch)
+                continue
+            sbom, note = await self._sbom(git.tree)
+            if sbom is None:
+                self._log(f"{branch}: {note}\n")
+                missing.append(branch)
+            else:
+                found[branch] = sbom
+        return found, missing
+
+    async def check_commit(self) -> CommitInventory:
+        """Lists what is installed at a commit and at its base. No code is run."""
+        body = CheckBody.model_validate(self._order.body)
+        inventories = []
+        for name, sha in (("", body.sha), ("-base", body.base_sha)):
+            git = self._git(name)
+            await git.checkout_commit(sha)
+            sbom, note = await self._sbom(git.tree)
+            if sbom is None:
+                raise CheckUnavailableError(note)
+            inventories.append(sbom)
+        return CommitInventory(sbom=inventories[0], base_sbom=inventories[1])
 
     async def _sbom(self, tree: Path) -> tuple[dict[str, Any] | None, str]:
         """An inventory of everything installed by lock files, when an SBOM tool is there."""
         missing = "no SBOM tool on this runner: only direct dependencies are checked"
         if not self._tools.sbom:
             return None, missing
+        folder = self._work / f"sbom-{tree.name}"
+        folder.mkdir()
+        target = folder / "sbom.json"
+        environment = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(folder),
+            "SYFT_CHECK_FOR_APP_UPDATE": "false",
+        }
+        command = [*self._tools.sbom, f"dir:{tree}", "-q", "-o", f"cyclonedx-json={target}"]
         try:
-            process = await asyncio.create_subprocess_exec(
-                *self._tools.sbom,
-                f"dir:{tree}",
-                "-o",
-                "cyclonedx-json",
-                "-q",
-                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "SYFT_CHECK_FOR_APP_UPDATE": "false"},
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            outcome = await self._tools.cage.run(
+                command, self._work, environment, seconds=SBOM_SECONDS
             )
-            output, errors = await asyncio.wait_for(process.communicate(), SBOM_SECONDS)
-        except (OSError, TimeoutError) as error:
+        except CageError as error:
             return None, f"the SBOM tool did not run: {error}"
-        if process.returncode != 0:
-            return None, f"the SBOM tool failed: {errors.decode(errors='replace')[-300:]}"
+        if outcome.exit_code != 0 or not target.is_file():
+            return None, f"the SBOM tool failed: {outcome.tail[-300:]}"
         try:
-            data = json.loads(output)
+            data = json.loads(target.read_text())
         except ValueError:
-            return None, "the SBOM tool printed something that is not JSON"
-        return (data, "") if isinstance(data, dict) else (None, "the SBOM is not an object")
+            return None, "the SBOM tool wrote something that is not JSON"
+        return (slim(data), "") if isinstance(data, dict) else (None, "the SBOM is not an object")
 
     async def update(self) -> UpdateResult:
         return UpdateResult(report=await self._renovate())
@@ -157,8 +208,9 @@ class _Job:
         if checks is None:
             return CheckResult(CheckState.ERROR, NO_CHECKS, "")
         self._scratch += 1
-        self._log(f"own tests in {checks.image}: {'; '.join(checks.install + checks.test)}\n")
-        hosts = (*DEFAULT_REGISTRY_HOSTS, *self._order.registry_hosts)
+        steps = "; ".join(checks.install + checks.prepare + checks.test)
+        self._log(f"own tests in {checks.image}: {steps}\n")
+        hosts = (*registry_hosts(checks.registries), *self._order.registry_hosts)
         return await run_checks(
             checks,
             tree,
@@ -225,7 +277,7 @@ class _Job:
     async def revert(self) -> RevertResult:
         body = RevertBody.model_validate(self._order.body)
         git = self._git()
-        await git.checkout(self._order.repository.default_branch)
+        await git.checkout(body.base or self._order.repository.default_branch)
         await git.revert(body.merge_sha, name=AGENT_NAME, email=AGENT_EMAIL)
         if not await git.push(body.branch):
             return RevertResult(pushed=False, message="a branch for the revert exists already")

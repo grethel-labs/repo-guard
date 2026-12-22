@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { PolicyEditor } from "../PolicyEditor";
-import type { Connection, Meta, Model, Policy, Runner, Settings as SettingsData, Token } from "../types";
+import type {
+  Connection,
+  Meta,
+  Model,
+  Policy,
+  ProvidedModel,
+  Repository,
+  Runner,
+  Settings as SettingsData,
+  Token,
+} from "../types";
 import { Badge, Card, Field, Form, Loading, Result, Time, lines, useAction, useApp, useLoad } from "../ui";
 
 export function Settings() {
@@ -282,6 +292,7 @@ function General(props: { meta: Meta; models: Model[] }) {
   const [draft, setDraft] = useState<SettingsData | null>(null);
   const [hosts, setHosts] = useState("");
   const action = useAction();
+  const provided = useLoad<ProvidedModel>("models/provided");
 
   useEffect(() => {
     if (loaded.data) {
@@ -309,6 +320,7 @@ function General(props: { meta: Meta; models: Model[] }) {
         await api.put("settings", {
           default_policy: draft.default_policy,
           roles: draft.roles,
+          provided_model: draft.provided_model,
           osv_url: draft.osv_url.trim(),
           osv_ca_pem: draft.osv_ca_pem,
           registry_hosts: lines(hosts),
@@ -329,7 +341,7 @@ function General(props: { meta: Meta; models: Model[] }) {
             {ROLES.map((role) => (
               <Field key={role} label={t(role)}>
                 <select value={draft.roles[role] ?? ""} onChange={(event) => setRole(role, event.target.value)}>
-                  <option value="">{t("noModel")}</option>
+                  <option value="">{provided.data?.available ? t("providedModel") : t("noModel")}</option>
                   {props.models.map((model) => (
                     <option key={model.id} value={model.id}>
                       {model.name} ({model.model})
@@ -339,6 +351,22 @@ function General(props: { meta: Meta; models: Model[] }) {
               </Field>
             ))}
           </div>
+          {provided.data?.available && (
+            <Field label={t("providedModelId")}>
+              <input
+                list="provided-models"
+                value={draft.provided_model}
+                placeholder={provided.data.model}
+                onChange={(event) => change({ provided_model: event.target.value })}
+              />
+              <datalist id="provided-models">
+                {provided.data.models.map((id) => (
+                  <option key={id} value={id} />
+                ))}
+              </datalist>
+            </Field>
+          )}
+          {provided.data?.detail && <p className="quiet">{provided.data.detail}</p>}
         </Card>
         <Card title={t("defaultPolicy")}>
           <PolicyEditor
@@ -531,14 +559,19 @@ function Runners() {
 function Tokens() {
   const { t } = useApp();
   const list = useLoad<Token[]>("tokens");
+  const known = useLoad<Repository[]>("repositories");
   const [name, setName] = useState("");
+  const [scope, setScope] = useState("all");
   const [token, setToken] = useState("");
   const action = useAction();
 
   const add = () => {
     void action
       .run(async () => {
-        const made = await api.post<{ token: string }>("tokens", { name });
+        const made = await api.post<{ token: string }>("tokens", {
+          name,
+          repositories: scope === "all" ? null : [scope],
+        });
         setToken(made.token);
         setName("");
       })
@@ -555,6 +588,7 @@ function Tokens() {
                 {list.data.map((item) => (
                   <tr key={item.id}>
                     <td>{item.name}</td>
+                    <td>{item.repositories === null ? t("tokenAll") : `${t("tokenChecks")} ${item.repositories.join(", ")}`}</td>
                     <td>
                       <RemoveButton path={`tokens/${item.id}`} onDone={list.reload} />
                     </td>
@@ -571,6 +605,16 @@ function Tokens() {
       <Form onSubmit={add} className="form inline">
         <Field label={t("newToken")}>
           <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={64} />
+        </Field>
+        <Field label={t("tokenFor")}>
+          <select value={scope} onChange={(event) => setScope(event.target.value)}>
+            <option value="all">{t("tokenAll")}</option>
+            {(known.data ?? []).map((item) => (
+              <option key={item.id} value={item.full_name}>
+                {t("tokenChecks")} {item.full_name}
+              </option>
+            ))}
+          </select>
         </Field>
         <button type="submit" disabled={action.busy}>
           {t("add")}

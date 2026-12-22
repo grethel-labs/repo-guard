@@ -91,6 +91,36 @@ class OpenAIChat:
             ) from error
 
 
+async def list_models(
+    base_url: str, key: str, ca_pem: str = "", transport: httpx.AsyncBaseTransport | None = None
+) -> list[str]:
+    """The model ids an endpoint offers (``GET /models``)."""
+    verify: ssl.SSLContext | bool = True
+    if ca_pem:
+        verify = ssl.create_default_context(cadata=ca_pem)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        async with httpx.AsyncClient(
+            verify=verify, transport=transport, headers=headers, timeout=10.0
+        ) as client:
+            response = await client.get(base_url.rstrip("/") + "/models")
+    except httpx.HTTPError as error:
+        raise ModelError(
+            f"the model endpoint did not answer: {error}", Problem.UNREACHABLE
+        ) from error
+    if response.status_code != httpx.codes.OK:
+        raise ModelError(
+            f"the model endpoint answered {response.status_code}: {_reason(response)}",
+            problem_for_status(response.status_code),
+        )
+    try:
+        return sorted(str(item["id"]) for item in response.json()["data"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise ModelError(
+            f"the model endpoint sent an unreadable list: {error}", Problem.BAD_ANSWER
+        ) from error
+
+
 def _messages(request: ChatRequest) -> list[dict[str, Any]]:
     sent: list[dict[str, Any]] = [{"role": "system", "content": request.system}]
     for message in request.messages:

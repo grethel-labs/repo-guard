@@ -343,7 +343,13 @@ def review_input(files: dict[str, str | None] | None = None) -> ReviewInput:
 
 async def test_a_reviewer_reads_files_and_gives_a_verdict() -> None:
     model = ScriptedModel(
-        calls(("read_file", {"path": "index.js"}), ("read_file", {"path": "gone.js"})),
+        calls(
+            ("read_file", {"path": "index.js"}),
+            ("read_file", {"path": "gone.js"}),
+            # What a real model did: the repository's name in front, as in the task's text.
+            ("read_file", {"path": "guard/demo/index.js"}),
+            ("read_file", {"path": "./index.js"}),
+        ),
         calls(("verdict", verdict("approve"))),
     )
 
@@ -351,10 +357,11 @@ async def test_a_reviewer_reads_files_and_gives_a_verdict() -> None:
 
     assert result.kind is VerdictKind.APPROVE
     assert result.role is ReviewerRole.BEHAVIOUR
-    assert model.results(1) == [
-        ("code", False),
-        ("gone.js: there is no such file on the branch.", True),
-    ]
+    found, missing, named, dotted = model.results(1)
+    assert found == named == dotted == ("code", False)
+    assert missing[1] is True
+    assert "gone.js: there is no such file on the branch" in missing[0]
+    assert "Changed files: package.json." in missing[0]
     assert "whether the software still does what it did" in model.requests[0].system
     task = model.requests[0].messages[0].text
     assert "GHSA-35jh-r3h4-6jhm" in task

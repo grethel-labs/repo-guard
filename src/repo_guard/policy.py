@@ -39,13 +39,26 @@ CI_FILE_PATTERNS = (
     ".github/renovate.json5",
     ".gitlab/renovate.json",
     ".gitlab/renovate.json5",
+    # Who has to review, which files a diff shows, and what runs on a developer's machine.
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".github/CODEOWNERS",
+    ".gitlab/CODEOWNERS",
+    ".forgejo/CODEOWNERS",
+    ".gitea/CODEOWNERS",
+    ".forgejo/actions/*",
+    ".gitea/actions/*",
+    ".gitattributes",
+    ".pre-commit-config.yaml",
 )
+_NO_PIPELINE = ("renovate", "codeowners", ".gitattributes", ".pre-commit")
 
 
 def has_pipeline(paths: Iterable[str]) -> bool:
     """Whether a repository with these files has a pipeline of its own."""
     return any(
-        is_ci_file(path) and "renovate" not in path.rsplit("/", 1)[-1].lower() for path in paths
+        is_ci_file(path) and not any(word in path.lower() for word in _NO_PIPELINE)
+        for path in paths
     )
 
 
@@ -83,7 +96,10 @@ class Policy(BaseModel):
     merge_method: Literal["merge", "squash", "rebase"] = "squash"
     minimum_release_age_days: int = Field(default=3, ge=0, le=90)
     scan_interval_hours: int = Field(default=6, ge=1, le=24 * 30)
+    scan_on_push: bool = True  # look soon after a watched branch moved
     max_open_changes: int = Field(default=5, ge=1, le=50)
+    # Whether Renovate may run the repository's Gradle wrapper to renew its files.
+    build_wrappers: bool = False
 
     def merged(self, overrides: dict[str, Any]) -> Policy:
         """This policy with some settings replaced; unknown or invalid settings raise."""

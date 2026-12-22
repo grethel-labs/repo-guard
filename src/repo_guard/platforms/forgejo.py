@@ -10,6 +10,7 @@ import httpx
 from repo_guard.domain import CiState, PlatformKind, PrState
 from repo_guard.platforms.base import (
     MAX_PAGES,
+    MAX_STATUS_CHARS,
     Api,
     ChangedFile,
     CiCheck,
@@ -19,6 +20,7 @@ from repo_guard.platforms.base import (
     PlatformError,
     PullRequest,
     RepositoryInfo,
+    StatusState,
     error_message,
 )
 from repo_guard.platforms.diff import split_diff
@@ -82,6 +84,27 @@ class Forgejo:
 
     async def pull_request(self, number: int) -> PullRequest:
         return _pull_request(await self._api.get(f"{self._repo}/pulls/{number}"))
+
+    async def resolve(self, ref: str) -> str:
+        # The commit list starts at any branch, tag or commit; its first entry is that commit.
+        params = {"sha": ref, "limit": 1, "stat": "false", "verification": "false"}
+        commits = await self._api.get(f"{self._repo}/commits", params=params | {"files": "false"})
+        if not commits:
+            raise PlatformError(404, f"no commit for {ref!r}")
+        return str(commits[0]["sha"])
+
+    async def set_status(
+        self, sha: str, context: str, state: StatusState, description: str, url: str
+    ) -> None:
+        await self._api.post(
+            f"{self._repo}/statuses/{sha}",
+            json={
+                "state": state,
+                "context": context,
+                "description": description[:MAX_STATUS_CHARS],
+                "target_url": url,
+            },
+        )
 
     async def ci_status(self, sha: str) -> CiStatus:
         statuses = await self._pages(f"{self._repo}/commits/{sha}/statuses")

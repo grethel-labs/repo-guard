@@ -145,10 +145,24 @@ jobs:
       id-token: write # Sigstore keyless signing
       attestations: write # build provenance of the attached files
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sbom
           path: sbom
+      # The adapter of this release: its version and the image by digest.
+      - name: Write the OpsTend adapter
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          sed -e "s|^version: .*|version: \"$VERSION\"|" \
+            -e "s|image: $IMAGE:.*|image: $IMAGE:$VERSION@$DIGEST|" \
+            integration/opstend/adapter.yaml > sbom/opstend-adapter.yaml
+          grep -qx "version: \"$VERSION\"" sbom/opstend-adapter.yaml
+          [ "$(grep -c "image: $IMAGE:$VERSION@$DIGEST" sbom/opstend-adapter.yaml)" = 2 ]
       - name: Release notes with the image
         env:
           NOTES: ${{ needs.plan.outputs.notes }}
@@ -174,6 +188,9 @@ jobs:
             echo "The attached \`repo-guard-$VERSION.cdx.json\` is the CycloneDX SBOM of the"
             echo "linux/amd64 image. It is also attached to the image as a signed attestation,"
             echo "next to the build provenance."
+            echo
+            echo "\`opstend-adapter.yaml\` is the OpsTend adapter of this release, with the image"
+            echo "pinned by digest."
           } > "$RUNNER_TEMP/notes.md"
       - uses: grethel-labs/.github/actions/release-publish@83101af701bfceec136f5d0283677486af32466d # v1
         with:
@@ -182,5 +199,7 @@ jobs:
           major-tag: ${{ needs.plan.outputs.major-tag }}
           prerelease: ${{ needs.plan.outputs.prerelease }}
           notes-file: ${{ runner.temp }}/notes.md
-          files: sbom/*.cdx.json
+          files: |
+            sbom/*.cdx.json
+            sbom/opstend-adapter.yaml
           title: repo-guard ${{ needs.plan.outputs.version }}

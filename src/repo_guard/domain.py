@@ -103,6 +103,7 @@ class JobKind(StrEnum):
     VERIFY = "verify"
     AGENT = "agent"
     REVERT = "revert"
+    CHECK = "check"  # a pipeline asks about one commit
 
 
 class JobState(StrEnum):
@@ -158,6 +159,7 @@ class Finding:
     severity: str = ""  # CVSS vector or the database's own word; empty when not given
     fixed_versions: tuple[str, ...] = ()
     url: str = ""
+    branch: str = ""  # the watched branch it is on; "" is the default branch
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,8 @@ class Checks:
     """How repo-guard tests a repository itself."""
 
     image: str
-    install: tuple[str, ...] = ()
-    test: tuple[str, ...] = ()
+    install: tuple[str, ...] = ()  # with the registries reachable
+    test: tuple[str, ...] = ()  # without a way out
     extra_hosts: tuple[str, ...] = field(default=())
+    prepare: tuple[str, ...] = ()  # after the installation, without a way out
+    registries: tuple[str, ...] = ()  # which registries the installation needs; () is all

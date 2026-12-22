@@ -180,9 +180,18 @@ async def review(
     """Asks one reviewer. Anything but a valid verdict is an error, never an approval."""
 
     async def read_file(arguments: dict[str, Any]) -> str:
-        content = await data.read_file(arguments["path"])
+        # Models tend to put the repository's name or a slash in front of a path.
+        asked = arguments["path"].strip()
+        path = asked.removeprefix("./").lstrip("/")
+        content = await data.read_file(path) if path else None
+        if content is None and path.startswith(f"{data.full_name}/"):
+            content = await data.read_file(path.removeprefix(f"{data.full_name}/"))
         if content is None:
-            raise ToolError(f"{arguments['path']}: there is no such file on the branch.")
+            changed = ", ".join(file.path for file in data.files[:20]) or "none"
+            raise ToolError(
+                f"{asked}: there is no such file on the branch. Paths start at the repository's "
+                f"root, as in the diff. Changed files: {changed}. Folders cannot be read."
+            )
         if len(content) > MAX_READ_CHARS:
             return content[:MAX_READ_CHARS] + "\n[cut: the file is longer]"
         return content
@@ -200,7 +209,10 @@ async def review(
         AgentTool(
             ToolSpec(
                 name="read_file",
-                description="Reads a text file of the branch under review.",
+                description=(
+                    "Reads a text file of the branch under review. The path starts at the "
+                    "repository's root, for example package.json or src/app.py."
+                ),
                 parameters={
                     "type": "object",
                     "properties": {"path": {"type": "string"}},

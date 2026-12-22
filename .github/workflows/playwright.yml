@@ -85,11 +85,34 @@ jobs:
             firefox|webkit) args=("$BROWSER") ;;
             *) exit 1 ;;
           esac
-          npx playwright install --with-deps "${args[@]}" &
+          # A step that waits on the network gets its own time limit and is tried again, so
+          # one stuck download costs minutes and not the job's 20 (and the merge queue's
+          # place). Only preparation is tried again, never a test. `timeout` stops the whole
+          # process group of an attempt; before the next one, a half-finished package
+          # installation is finished or removed, and `playwright install` fetches again
+          # what is missing, so an attempt that was stopped leaves no half state.
+          retry() {
+            local limit=$1 attempts=$2 attempt=1 code
+            shift 2
+            while :; do
+              code=0
+              timeout -k 10 "$limit" "$@" || code=$?
+              [ "$code" -eq 0 ] && return 0
+              echo "::warning::Attempt $attempt of $attempts of '$*' failed or ran into its limit of $limit seconds (exit code $code)."
+              if [ "$attempt" -ge "$attempts" ]; then
+                echo "::error::'$*' failed in $attempts attempts."
+                return "$code"
+              fi
+              sudo dpkg --configure -a || true
+              sleep "${RETRY_PAUSE:-5}"
+              attempt=$((attempt + 1))
+            done
+          }
+          retry 180 3 npx playwright install --with-deps "${args[@]}" &
           install_pid=$!
           npm run build &
           build_pid=$!
-          (cd .. && uv sync --locked)
+          (cd .. && retry 300 3 uv sync --locked)
           wait "$build_pid"
           wait "$install_pid"
       - name: End-to-end tests

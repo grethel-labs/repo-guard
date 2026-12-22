@@ -98,7 +98,9 @@ class Lab:
 
     async def run(self, kind: JobKind) -> None:
         queued = [job.kind for job in self.store.active_jobs(repository_id=self.repo)]
-        assert queued[:1] == [kind], queued
+        # A revert goes first, whatever else waits.
+        first = JobKind.REVERT if JobKind.REVERT in queued else queued[0]
+        assert first is kind, queued
         assert await self.runner.run_once() is True
 
     def renovate_runs(self) -> list[dict[str, Any]]:

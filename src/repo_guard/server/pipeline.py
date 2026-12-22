@@ -94,6 +94,7 @@ REVERT_PREFIX = BRANCH_PREFIX + "revert-"
 CONFLICT_GRACE = timedelta(minutes=2)
 PUSH_GRACE = timedelta(minutes=5)
 LOOK_AGAIN = timedelta(seconds=20)
+SCAN_AFTER_MERGE = timedelta(minutes=2)  # several merges in a row get one scan
 PUSH_SCAN_GAP = timedelta(minutes=30)
 NOT_FOUND = 404
 MAX_FACT_LOG_CHARS = 20_000
@@ -776,6 +777,11 @@ class Pipeline:
             post_merge="watching" if watching and merge_sha else "",
         )
         self._event(change, "merge", f"{text} as {merge_sha[:10]}")
+        # What the merge fixed should not be listed until the next scan by the clock.
+        soon = self._state.clock() + SCAN_AFTER_MERGE
+        repository = self._repository(change.repository_id)
+        if repository.next_scan_at is None or repository.next_scan_at > soon:
+            self._store.update_repository(repository.id, next_scan_at=soon)
 
     def _finish(self, change: Change, pull_request: PullRequest) -> None:
         if pull_request.state is PrState.MERGED:

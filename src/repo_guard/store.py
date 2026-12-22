@@ -1013,12 +1013,14 @@ class Store:
         return int(cursor.lastrowid or 0)
 
     def claim(self, runner_id: int, *, checks_only: bool = False) -> Job | None:
-        """Hands the oldest waiting job to a runner. No two runners get the same job."""
+        """Hands the oldest waiting job to a runner, a revert before all others: a broken
+        branch is urgent. No two runners get the same job."""
         now = self._now()
         row = self._db.execute(
             "UPDATE jobs SET state = 'running', runner_id = ?, claimed_at = ?, heartbeat_at = ?, "
             "attempts = attempts + 1 WHERE id = (SELECT id FROM jobs WHERE state = 'queued' "
-            "AND (? = 0 OR kind = ?) ORDER BY id LIMIT 1) AND state = 'queued' RETURNING *",
+            "AND (? = 0 OR kind = ?) ORDER BY kind = 'revert' DESC, id LIMIT 1) "
+            "AND state = 'queued' RETURNING *",
             (runner_id, now, now, int(checks_only), JobKind.CHECK.value),
         ).fetchone()
         return None if row is None else self._job(row)

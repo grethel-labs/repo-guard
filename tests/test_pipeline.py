@@ -469,7 +469,9 @@ async def test_a_green_pipeline_after_the_merge_ends_the_watch(world: World) -> 
     await world.pipeline.tick()
 
     assert world.change().post_merge == "ok"
-    assert world.store.claim(1) is None
+    # No revert; only the scan that shows what the merge fixed.
+    [scan] = world.store.active_jobs(repository_id=world.repo)
+    assert scan.kind is JobKind.SCAN
 
 
 async def test_a_failed_vulnerability_lookup_keeps_earlier_findings(world: World) -> None:

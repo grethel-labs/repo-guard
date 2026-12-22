@@ -39,7 +39,10 @@ POST /api/v1/runs
 ```
 
 - Name the commit by `sha` or by `ref` (a branch, a tag or a commit), not both.
-- `base` is what it is compared with; the default branch when left out.
+- `base` is what it is compared with: a branch, a tag or a commit; the default branch when
+  left out. A branch that is behind also lacks what its base fixed since, and that counts
+  as new. To ask only about the branch's own commits, give the commit where it began
+  (`git merge-base origin/main HEAD`).
 - `fail_on`: `new` (default: only what the commit brings in), `any` or `never`.
 - `status`: also write the commit status `repo-guard/vulnerabilities`.
 

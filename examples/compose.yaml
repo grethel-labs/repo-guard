@@ -7,13 +7,17 @@
 # volume, or until you put a reverse proxy with a certificate of yours in front
 # (set REPO_GUARD_TLS: "off" for that).
 #
+# The first account needs the setup code; the server's log says where it is:
+#
+#   docker compose exec server cat /data/setup-code
+#
 # The runner starts one Podman container per check inside its own container. That
 # needs the paths under /proc and /sys to be visible, which Podman allows with
 # "unmask=ALL". Nothing else of the host is opened. Only Podman was tried; Docker
 # names the same switch "systempaths=unconfined" and was not tried.
 services:
   server:
-    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    image: ghcr.io/grethel-labs/repo-guard:0.2.0
     restart: unless-stopped
     command: ["server"]
     ports:
@@ -31,7 +35,7 @@ services:
     tmpfs: ["/tmp"]
 
   runner:
-    image: ghcr.io/grethel-labs/repo-guard:0.1.0
+    image: ghcr.io/grethel-labs/repo-guard:0.2.0
     restart: unless-stopped
     command: ["runner", "--server", "https://server:8443", "--handover", "/handover"]
     depends_on: [server]

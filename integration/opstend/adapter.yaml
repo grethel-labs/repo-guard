@@ -3,72 +3,109 @@
 id: repo-guard
 name: repo-guard
 version: "0.1.0"
-status: draft
 description: >-
   Keeps the dependencies of repositories on GitHub, GitLab or Forgejo current and safe:
   update pull requests, own tests in a sandbox, review agents, auto-merge by policy.
-category: security
+category: development
 homepage: https://github.com/grethel-labs/repo-guard
+
+# Found by OpsTend, with a key made for this application. Both are optional: without them
+# repo-guard asks api.osv.dev, and the models are set in its web app.
+uses:
+  - {slot: vulnerability-data, service: server}
+  - {slot: ai-model, service: server, scope: local}
 
 services:
   - name: server
     image: ghcr.io/grethel-labs/repo-guard:0.1.0
-    command: [server]
     # HTTPS only: the server makes its own authority and certificate at the first start
-    # and keeps them in the data volume.
+    # and keeps them in the data volume. 8446, not 8443: OpsTend listens there itself.
+    command: [server, --port, "8446", --name, server]
     ports:
-      - {container: 8443, exposure: lan}
-    env:
-      - {name: REPO_GUARD_HANDOVER, value: /handover}
+      - {container: 8446, exposure: lan}
     volumes:
       - {name: data, path: /data}
-      - {name: handover, path: /handover, backup: false}
-    health: {kind: tcp, port: 8443}
+    health: {kind: tcp, port: 8446}
     cpus: 1
     memory_mb: 512
     user: "12021"
     read_only: true
   - name: runner
     image: ghcr.io/grethel-labs/repo-guard:0.1.0
-    command: [runner, --server, "https://server:8443", --handover, /handover]
+    # Own tests run in a sandbox of their own: rootless Podman inside this container.
+    # The user 12022 has no subordinate IDs, which Podman could not use here anyway.
+    command: [runner, --server, "https://server:8446", --nested]
     env:
-      - {name: REPO_GUARD_HANDOVER, value: /handover}
+      - {name: HOME, value: /home/nested}
     volumes:
-      - {name: handover, path: /handover, backup: false}
       - {name: work, path: /work, backup: false}
       - {name: sandboxes, path: /var/lib/repo-guard/sandboxes, backup: false}
     cpus: 4
-    memory_mb: 4096
-    user: "12021"
+    memory_mb: 6144
+    user: "12022"
+    read_only: false
+    nested_containers: true
     depends_on: [server]
+    # Podman 4.7 is the first that starts a container with a module of settings, which
+    # OpsTend uses for the profile of a part with containers of its own.
+    requires: {os: {podman_min: "4.7"}}
 
 settings:
   - name: names
-    label: Address or name clients use
+    label: Address or name people use
     type: string
     env: REPO_GUARD_NAMES
     service: server
     help: >-
       Goes into the TLS certificate, for example the host's address. Several are
       separated by commas.
+  - name: model
+    label: Model for the agents
+    type: string
+    env: REPO_GUARD_MODEL
+    service: server
+    help: >-
+      The id of a model at the AI service of this fleet. Leave it empty to choose one
+      later in the web app; without a model every change waits for a person.
+  - name: runner_token
+    label: Key of the runner
+    type: secret
+    required: true
+    generate: true
+    env: REPO_GUARD_RUNNER_TOKEN
+    help: >-
+      The server registers the runner "local" with it, and the runner signs in with it.
+      Made up by OpsTend; at least 24 characters.
 
-resources: {cpus: 5, memory_mb: 4608, storage_gb: 20}
+# An image for tests takes up to 6 GB in the runner's store.
+resources: {cpus: 5, memory_mb: 6656, storage_gb: 40}
 
 network:
-  # The hosts depend on the repositories: the platforms, the package registries, the
-  # OSV API and the model API. They are set in the web app, not here.
+  # The hosts depend on the repositories: the platforms, the package registries and the
+  # sources of the updates. The tests themselves run without network.
   egress: internet
 
 tests:
   - name: The HTTPS port accepts connections
     service: server
-    port: 8443
+    port: 8446
     path: tcp
 
 actions:
+  - id: setup-code
+    label: Show the setup code
+    help: >-
+      Prints the code that the first account needs. It is gone once the account exists.
+    service: server
+    command: [cat, /data/setup-code]
+  - id: ca
+    label: Show the authority's certificate
+    help: Clients trust the server's certificate through this authority.
+    service: server
+    command: [cat, /data/tls/ca.pem]
   - id: version
     label: Show the version
-    help: Prints the version of the programs in the image.
+    help: Prints the version of repo-guard in the image.
     service: server
     command: [repo-guard, version]
 
@@ -77,16 +114,9 @@ update: minor
 architectures: [amd64, arm64]
 notes:
   - >-
-    A draft that was checked against the adapter schema only; OpsTend has not run it.
+    Open https://HOST:8446 and make the first account with the setup code (action "Show
+    the setup code"). Then add a connection to GitHub, GitLab or Forgejo and the
+    repositories to look after.
   - >-
-    The runner starts sandboxes with Podman inside its container. That needs the paths
-    under /proc and /sys unmasked (Podman: unmask=ALL) and /dev/fuse. The adapter format
-    has no way yet to ask for either, so the runner of this adapter cannot start a
-    sandbox until it has.
-  - >-
-    Open https://HOST:8443, make the first account, then add connections, a model and
-    repositories in the web app. The authority's certificate is ca.pem in the volume
-    "handover" of the server.
-  - >-
-    The image is published with the first release; until then the image reference does
-    not resolve.
+    The runner needs an OpsTend with the service field nested_containers: its sandboxes
+    mount their own /proc, under OpsTend's AppArmor profile for such parts.

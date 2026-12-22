@@ -224,3 +224,16 @@ def test_a_failed_agent_job_hands_over_to_a_person() -> None:
     failed = replace(GREEN, tester_done=False, agent_failed="the tester failed: no answer")
 
     assert decide(failed) == AskHuman("the tester failed: no answer")
+
+
+def test_an_objection_the_fixer_finds_nothing_for_is_looked_at_once_more() -> None:
+    objects = Verdict(R.SCOPE, VerdictKind.REQUEST_CHANGES, "package.json does not exist")
+    disputed = replace(
+        GREEN, verdicts={**APPROVED, R.SCOPE: objects}, fixer_stuck="It does exist.", rounds=1
+    )
+    assert decide(disputed) == RunReviews((R.SCOPE,))
+    # Only the reviewer can withdraw it. Asked twice and still against it: a person decides.
+    again = decide(replace(disputed, review_retried=True))
+    assert isinstance(again, AskHuman)
+    assert "It does exist." in again.reason
+    assert decide(replace(disputed, verdicts=APPROVED, review_retried=True)) == Merge("abc")

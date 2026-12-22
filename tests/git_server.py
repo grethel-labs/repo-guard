@@ -92,8 +92,11 @@ class GitServer:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            do_GET = _serve  # noqa: N815
-            do_POST = _serve  # noqa: N815
+            def do_GET(self) -> None:
+                self._serve()
+
+            def do_POST(self) -> None:
+                self._serve()
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)

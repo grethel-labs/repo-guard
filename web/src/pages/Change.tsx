@@ -149,10 +149,8 @@ export function Change(props: { id: number }) {
             {fact.detail.summary && <p>{fact.detail.summary}</p>}
             {fact.detail.findings && fact.detail.findings.length > 0 && (
               <ul className="findings">
-                {fact.detail.findings.map((finding, index) => (
-                  // Findings have no id of their own; their order does not change.
-                  // oxlint-disable-next-line react/no-array-index-key
-                  <li key={index}>
+                {fact.detail.findings.map((finding) => (
+                  <li key={`${finding.path}:${finding.line}:${finding.severity}:${finding.text}`}>
                     <Badge value={finding.severity === "blocker" ? "error" : "quiet"} text={finding.severity} />{" "}
                     {finding.path && (
                       <code>

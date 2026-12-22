@@ -21,6 +21,9 @@ The image holds both programs: `repo-guard server` (the default command) and
 | `REPO_GUARD_HANDOVER` | `--handover` | | directory shared with a local runner (token and `ca.pem`) |
 | `REPO_GUARD_SERVER` | `--server` | | runner: address of the server |
 | `REPO_GUARD_TOKEN_FILE`, `REPO_GUARD_CA_FILE` | | | runner: token and the authority's certificate |
+| `REPO_GUARD_RUNNER_TOKEN` | | | server and runner side by side: the same key for both, at least 24 characters. The runner then fetches the server's authority itself and checks it with the key; no shared folder is needed |
+| `REPO_GUARD_MODEL` | | | server in OpsTend: id of a model at the AI service OpsTend provides |
+| `REPO_GUARD_NESTED` | `--nested` | | `yes`: the runner is in an unprivileged container (see below) |
 | `REPO_GUARD_WORK` | `--work` | `/work` | runner: scratch directory |
 | `REPO_GUARD_RENOVATE`, `_PODMAN`, `_RELAY`, `_SBOM` | | `renovate`, `podman`, `/usr/local/libexec/repo-guard/relay`, `syft` | runner: the tools; `_SBOM=none` leaves the SBOM step out |
 
@@ -28,8 +31,10 @@ Everything else is set in the web app.
 
 ### The first start
 
-1. Open the server's address and make the first account (at least 10 characters). The
-   form is only offered while there is no account.
+1. Open the server's address and make the first account (a password of at least 10
+   characters). It needs the **setup code** from the file `setup-code` in the data
+   directory, so that nobody else on the network can take a new server:
+   `podman exec SERVER cat /data/setup-code`. The file is gone afterwards.
 2. **Settings → Connections**: platform, address and a token. GitHub also accepts a GitHub
    App (installation tokens are made per repository and last an hour). Give the token
    the rights to read and write code and pull requests and to read commit statuses.
@@ -67,6 +72,8 @@ values win.
 | `merge_method` | `squash` | `merge`, `squash`, `rebase` |
 | `minimum_release_age_days` | 3 | waiting time for new releases; updates that fix a known vulnerability skip it |
 | `scan_interval_hours` | 6 | how often the repository is looked at |
+| `scan_on_push` | yes | look again soon after a watched branch moved (at most every 30 minutes) |
+| `build_wrappers` | no | Renovate may run the repository's Gradle wrapper |
 | `max_open_changes` | 5 | open pull requests at one time |
 
 Without a model for a role that a change needs, the change waits for a person, with the
@@ -77,8 +84,31 @@ reason in the web app and in the comment on the pull request.
 repo-guard guesses install and test commands from the files in the repository root
 (Node with npm, pnpm or yarn; Python with pip or uv; Go; Rust; Maven). The guess is shown
 under **Own tests** on the repository page and can be replaced: an image, install
-commands (network only to registries), test commands (no network) and extra hosts. A
+commands (network only to the registries you choose), prepare commands and test commands
+(both without network) and extra hosts. If a package downloads something in its install
+script, put that command under install and add the host. A
 repository that cannot be tested has a failed gate, not a passed one.
+
+### Watched branches
+
+The default branch is always watched. Name others on the repository page, for example a
+release branch: they are checked for known vulnerabilities and get update pull requests of
+their own.
+
+### Asking from a pipeline
+
+Make a token under **Settings → API tokens** that may only ask for checks of one
+repository, and store it as a secret of the pipeline:
+
+```sh
+run=$(curl -sS --fail-with-body --cacert ca.pem "$REPO_GUARD/api/v1/runs" \
+  -H "Authorization: Bearer $REPO_GUARD_TOKEN" -H "Content-Type: application/json" \
+  -d "{\"repo\": \"acme/app\", \"sha\": \"$COMMIT\", \"base\": \"main\", \"status\": true}" | jq .id)
+```
+
+Then ask `GET /api/v1/runs/$run` until `state` is not `queued`. With `status` the commit
+also gets the result as a commit status, so the pipeline need not wait. See
+[API](api.md#checks-for-pipelines).
 
 ## Backups
 
@@ -88,22 +118,33 @@ in different places if the backup system is not as trusted as the host.
 
 ## The runner and Podman
 
-The runner starts sandboxes with Podman inside its own container. In a rootless container
-that needs the paths under `/proc` and `/sys` visible (`--security-opt unmask=ALL`) and
+**In OpsTend** use the [adapter](../integration/opstend/README.md). **In another
+unprivileged container** start the runner as user 12022 with `--nested`; the container
+needs `--security-opt unmask=/proc/*` and nothing else. Images for tests take several
+times their size there.
+
+**In a container of your own rootless Podman**, as in `examples/compose.yaml`, the runner starts sandboxes with Podman inside its own container. That
+needs the paths under `/proc` and `/sys` visible (`--security-opt unmask=ALL`) and
 `/dev/fuse` for the overlay file system. The image sets up the rest (user namespace
 ranges, storage under `/var/lib/repo-guard/sandboxes`, file capabilities on the two
 id-mapping helpers). Keep that volume: it holds the images of the sandboxes.
 
-On a host that runs the runner directly, rootless Podman is used as it is (version 4.9 was the one tried).
+On a host that runs the runner directly, rootless Podman is used as it is, and
+`bubblewrap` has to be installed. Ubuntu 24.04 forbids user namespaces to programs without
+an AppArmor profile; bubblewrap needs one there.
 
 ## Measured
 
-On one development machine, with the stand-in model and a repository of one dependency:
-from the end of the scan to the merge took 8 seconds, including the tester agent and the
-tests in the sandbox. This says little about real repositories; installing dependencies
-and a real model take most of the time there.
+On one development machine with a repository of one dependency:
+
+- with the stand-in model, from the end of the scan to the last review: 31 seconds, most
+  of it the download of the image for the tests;
+- with a 4B model on 16 CPU threads: about 3 minutes from scan to merge.
+
+In OpsTend's nested mode the image `node:24` takes 5.9 GB in the runner's store. This says
+little about large repositories.
 
 ## Not tried
 
-Docker as the engine, GitHub and GitLab against the real services, the SBOM step, a real
-model, several runners at once, load.
+Docker as the engine, GitHub and GitLab against the real services, several runners at
+once, load.

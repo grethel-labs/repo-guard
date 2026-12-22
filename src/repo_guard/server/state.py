@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,9 +17,11 @@ from repo_guard.platforms.base import Platform
 from repo_guard.platforms.factory import build_platform
 from repo_guard.policy import Policy
 from repo_guard.secretbox import SecretBox
+from repo_guard.server.surroundings import Surroundings
 from repo_guard.store import Connection, ModelEndpoint, Repository, Store
-from repo_guard.vulns.osv import PUBLIC_OSV, OsvClient
+from repo_guard.vulns.osv import PUBLIC_OSV, OsvClient, VulnerabilitySource
 
+PROVIDED = 0  # the id of the model endpoint that comes from the surroundings
 SECRET_SETTINGS = ("osv_key", "renovate_github_token")
 
 
@@ -32,6 +34,8 @@ class Settings(BaseModel):
 
     default_policy: dict[str, Any] = {}
     roles: dict[AgentRole, int] = {}  # which stored model serves which kind of agent
+    # The model id at the service OpsTend provides; it serves the roles without a stored one.
+    provided_model: str = Field(default="", max_length=200)
     osv_url: str = PUBLIC_OSV
     osv_ca_pem: str = ""
     registry_hosts: list[str] = []  # extra hosts an install may reach, for every repository
@@ -46,7 +50,8 @@ class AppState:
     clock: Clock = utc_now
     platforms: Callable[..., Platform] = build_platform
     models: Callable[..., ChatModel] = build_model
-    osv: Callable[..., OsvClient] = OsvClient
+    osv: Callable[..., VulnerabilitySource] = OsvClient
+    surroundings: Surroundings = field(default_factory=Surroundings)
 
     # --- settings ---------------------------------------------------------------
 
@@ -99,8 +104,30 @@ class AppState:
         self.store.set_model_secret(model_id, self.box.seal(secret, f"model:{model_id}"))
 
     def endpoint(self, role: AgentRole) -> ModelEndpoint | None:
+        """The model an operator chose for a role, or else the one of the surroundings."""
         model_id = self.settings().roles.get(role)
-        return None if model_id is None else self.store.model(model_id)
+        return self.provided_endpoint() if model_id is None else self.store.model(model_id)
+
+    def provided_endpoint(self) -> ModelEndpoint | None:
+        service = self.surroundings.model
+        model = self.settings().provided_model or self.surroundings.model_id
+        if service is None or not model:
+            return None
+        return ModelEndpoint(PROVIDED, "OpsTend", "openai", service.url, model, b"", service.ca_pem)
+
+    def _model_key(self, endpoint: ModelEndpoint) -> str:
+        if endpoint.id == PROVIDED:
+            return self.surroundings.model.key if self.surroundings.model else ""
+        return self.box.open(endpoint.secret, f"model:{endpoint.id}") if endpoint.secret else ""
+
+    def client(self, endpoint: ModelEndpoint) -> ChatModel:
+        return self.models(
+            endpoint.api,
+            endpoint.base_url,
+            endpoint.model,
+            key=self._model_key(endpoint),
+            ca_pem=endpoint.ca_pem,
+        )
 
     def roles_with_models(self) -> frozenset[AgentRole]:
         return frozenset(role for role in AgentRole if self.endpoint(role) is not None)
@@ -109,11 +136,11 @@ class AppState:
         endpoint = self.endpoint(role)
         if endpoint is None:
             raise StateError(f"no model is set for the {role.value}")
-        key = self.box.open(endpoint.secret, f"model:{endpoint.id}") if endpoint.secret else ""
-        return self.models(
-            endpoint.api, endpoint.base_url, endpoint.model, key=key, ca_pem=endpoint.ca_pem
-        )
+        return self.client(endpoint)
 
-    def osv_client(self) -> OsvClient:
+    def osv_client(self) -> VulnerabilitySource:
         settings = self.settings()
+        provided = self.surroundings.vulnerabilities
+        if provided is not None and settings.osv_url == PUBLIC_OSV:
+            return self.osv(provided.url, provided.key, provided.ca_pem)
         return self.osv(settings.osv_url, self.secret_setting("osv_key"), settings.osv_ca_pem)

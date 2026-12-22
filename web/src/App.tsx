@@ -43,7 +43,7 @@ export function App() {
   if (session.user === null) {
     return (
       <Context.Provider value={context}>
-        <Login setup={session.setup_needed} onDone={refresh} />
+        <Login setup={session.setup_needed} codeNeeded={session.setup_code_needed} onDone={refresh} />
       </Context.Provider>
     );
   }

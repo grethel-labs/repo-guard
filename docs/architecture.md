@@ -45,11 +45,12 @@ a time. A job's order holds the credential of exactly one repository.
 
 | Job | What the runner does |
 | --- | --- |
-| scan | clones the default branch, runs the SBOM tool if there is one, runs Renovate in lookup mode, returns the report |
+| scan | clones the watched branches, lists what is installed on each with the SBOM tool, runs Renovate in lookup mode, returns both |
 | update | runs Renovate so that it opens or refreshes pull requests under the prefix `repo-guard/` |
 | verify | checks out a commit and runs the repository's install and test commands in the sandbox |
 | agent | runs the tester or fixer on a checkout, commits as `repo-guard agent`, pushes without force, runs the checks on the result |
 | revert | reverts a merge commit onto a new branch and pushes it |
+| check | lists what is installed at a commit and at its base, for a pipeline; runs beside the other jobs |
 
 Git runs with its directory outside the working tree, hooks off, no global or system
 configuration, and the credential only in the environment of the remote commands.
@@ -58,13 +59,38 @@ The agents on the runner reach the model only through the server
 (`/runner/v1/jobs/{id}/model`): the model key stays on the server, the system prompt is
 set by the server per role, and every job has a budget of 200 model calls.
 
-## Sandbox
+## Two enclosures for foreign code
 
-One Podman container per check: no network namespace, no capabilities, one proxy socket
-as the only way out while dependencies are installed (hosts on the allowlist; private
-address ranges refused), the workspace as the only writable mount, limits for memory,
-processes and time. The tests then run with the socket closed. The relay inside the
-container is a small static C program (`sandbox/relay.c`).
+**Sandbox** (`runner/sandbox.py`): for the repository's own commands. One Podman
+container per check: no network, no capabilities, the workspace as the only writable
+mount, limits for memory, processes and time. It has three phases:
+
+1. *install*: one proxy socket is the only way out, and only to the registries this kind
+   of project needs. npm packages are downloaded with their scripts off, because npm's
+   registry takes uploads at the same address.
+2. *prepare*: the socket is closed; now install scripts may run (`npm rebuild`).
+3. *test*: still without a way out.
+
+**Cage** (`runner/cage.py`): for tools of ours that work on a foreign checkout, Renovate
+and the SBOM tool. Renovate starts package managers to renew lock files, and some of them
+evaluate what they read (a Gemfile is Ruby). bubblewrap gives it the image's files
+read-only, one writable folder, a process list of its own and no network but the proxy,
+which refuses private addresses except the platform's. So it cannot see the runner's
+token, other jobs or the local network. It does hold the credential of the connection it
+works for; with a GitHub App that is one repository for one hour. Renovate's own switches
+for running repository code (install scripts, plugins, build wrappers) are off; the
+policy's `build_wrappers` turns on the Gradle wrapper.
+
+**Proxy** (`runner/proxy.py`): names are resolved once and must be public. What travels
+has to be meant for the host that was checked: the `Host` header is set to it, one
+request per connection, and the name in the TLS greeting has to be it. Otherwise a
+registry's content network would carry a request on to any other of its customers.
+
+The relay inside both is a small static C program (`sandbox/relay.c`).
+
+**Inside a container** (`--nested`, as in OpsTend) all of this works without privileges:
+the runner needs user namespaces and an unmasked `/proc`, no device and no subordinate
+IDs. Podman then maps one user and copies image layers (`vfs`).
 
 ## Agents
 
@@ -81,6 +107,17 @@ literal text, not a regular expression.
 
 An agent that wrote code in a change never reviews it: reviewers are separate calls with
 their own prompts, and they see the diff from the platform, not the agent's account of it.
+
+When a reviewer objects and the fixer finds nothing to change, the same reviewer is asked
+once more, with the fixer's words. Only the reviewer can withdraw an objection; if it
+stands, a person decides.
+
+## Checks for pipelines
+
+`POST /api/v1/runs` asks which known vulnerabilities a commit brings in, compared with a
+branch. The runner lists the installed packages of both commits and runs nothing of the
+repository; the server asks the vulnerability service and compares
+(`server/commit_checks.py`). A check that could not be made is an error, never a pass.
 
 ## Data
 

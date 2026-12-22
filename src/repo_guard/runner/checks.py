@@ -60,7 +60,7 @@ async def run_checks(
     settings: CheckSettings | None = None,
     on_output: OnOutput | None = None,
 ) -> CheckResult:
-    """Installs with the registries reachable, then tests with no way out.
+    """Installs with the registries reachable, then prepares and tests with no way out.
 
     The commands run on a copy of the workspace in ``scratch``, so nothing they write
     can end up in a commit. ``scratch`` must not exist; it is removed at the end.
@@ -86,6 +86,15 @@ async def run_checks(
             on_output=on_output,
         )
         await proxy.stop()
+        if failure is None:
+            failure = await _phase(
+                sandbox,
+                "prepare",
+                checks.prepare,
+                seconds=settings.install_seconds,
+                environment={"CI": "true"},
+                on_output=on_output,
+            )
         if failure is None:
             failure = await _phase(
                 sandbox,

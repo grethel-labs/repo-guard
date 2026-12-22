@@ -74,7 +74,7 @@ class World:
             self.clock,
             platforms=self.platform,
             models=self.models,
-            osv=self.osv,  # type: ignore[arg-type]
+            osv=self.osv,
         )
         self.pipeline = Pipeline(self.state)
         connection = self.store.create_connection(

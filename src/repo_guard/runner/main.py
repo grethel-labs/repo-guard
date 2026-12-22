@@ -67,18 +67,23 @@ class Runner:
         for leftover in self._work.glob("job-*"):
             await asyncio.to_thread(shutil.rmtree, leftover, ignore_errors=True)
         log.info("the runner is waiting for jobs")
+        # Two at a time: everything in turn, and beside it the questions of pipelines,
+        # which run no code and would otherwise wait for a scan or an agent to end.
+        await asyncio.gather(self._lane(checks_only=False), self._lane(checks_only=True))
+
+    async def _lane(self, *, checks_only: bool) -> None:
         while True:
             try:
-                worked = await self.run_once()
+                worked = await self.run_once(checks_only=checks_only)
             except ServerError as error:
                 log.warning("%s", error)
                 worked = False
             if not worked:
                 await asyncio.sleep(IDLE_SECONDS)
 
-    async def run_once(self) -> bool:
+    async def run_once(self, *, checks_only: bool = False) -> bool:
         """Takes one job if there is one. Returns whether it did."""
-        order = await self._client.claim()
+        order = await self._client.claim(checks_only=checks_only)
         if order is None:
             return False
         log.info("job %s: %s for %s", order.job_id, order.kind.value, order.repository.full_name)

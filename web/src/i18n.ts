@@ -2,6 +2,20 @@
 // server and are in English.
 
 const en = {
+  setupCode: "Setup code (in the file setup-code of the data directory; the log says where)",
+  scanOnPush: "Look again soon after a push",
+  buildWrappers: "Renovate may run the repository's Gradle wrapper",
+  branch: "Branch",
+  branches: "Watched branches",
+  branchesHint: "The default branch is always watched. Others named here are checked for known vulnerabilities and get update pull requests of their own.",
+  moreBranches: "More branches, one per line",
+  prepareCommands: "Prepare (after the installation, without a network)",
+  registries: "Registries the installation may reach (none chosen: all)",
+  providedModel: "the model OpsTend provides",
+  providedModelId: "Model id at the service OpsTend provides",
+  tokenFor: "May",
+  tokenAll: "do everything",
+  tokenChecks: "ask for checks of",
   overview: "Overview",
   repositories: "Repositories",
   changes: "Changes",
@@ -170,6 +184,20 @@ const en = {
 type Key = keyof typeof en;
 
 const de: Record<Key, string> = {
+  setupCode: "Einrichtungscode (in der Datei setup-code im Datenverzeichnis; das Log nennt den Ort)",
+  scanOnPush: "Bald nach einem Push neu prüfen",
+  buildWrappers: "Renovate darf den Gradle-Wrapper des Repositories ausführen",
+  branch: "Branch",
+  branches: "Beobachtete Branches",
+  branchesHint: "Der Standard-Branch wird immer beobachtet. Weitere, die hier stehen, werden auf bekannte Schwachstellen geprüft und bekommen eigene Pull Requests mit Updates.",
+  moreBranches: "Weitere Branches, einer pro Zeile",
+  prepareCommands: "Vorbereiten (nach der Installation, ohne Netz)",
+  registries: "Registries, die die Installation erreichen darf (keine gewählt: alle)",
+  providedModel: "das Modell, das OpsTend bereitstellt",
+  providedModelId: "Modell-ID beim Dienst, den OpsTend bereitstellt",
+  tokenFor: "Darf",
+  tokenAll: "alles",
+  tokenChecks: "Prüfungen anfragen für",
   overview: "Übersicht",
   repositories: "Repositories",
   changes: "Änderungen",

@@ -10,6 +10,7 @@ import httpx
 from repo_guard.domain import CiState, PlatformKind, PrState
 from repo_guard.platforms.base import (
     MAX_PAGES,
+    MAX_STATUS_CHARS,
     Api,
     ChangedFile,
     CiCheck,
@@ -19,6 +20,7 @@ from repo_guard.platforms.base import (
     PlatformError,
     PullRequest,
     RepositoryInfo,
+    StatusState,
     error_message,
 )
 from repo_guard.platforms.diff import count_lines
@@ -86,6 +88,24 @@ class GitLab:
 
     async def pull_request(self, number: int) -> PullRequest:
         return _merge_request(await self._api.get(f"{self._project}/merge_requests/{number}"))
+
+    async def resolve(self, ref: str) -> str:
+        path = f"{self._project}/repository/commits/{quote(ref, safe='')}"
+        return str((await self._api.get(path))["id"])
+
+    async def set_status(
+        self, sha: str, context: str, state: StatusState, description: str, url: str
+    ) -> None:
+        words = {"failure": "failed", "error": "failed"}
+        await self._api.post(
+            f"{self._project}/statuses/{sha}",
+            json={
+                "state": words.get(state, state),
+                "name": context,
+                "description": description[:MAX_STATUS_CHARS],
+                **({"target_url": url} if url else {}),
+            },
+        )
 
     async def ci_status(self, sha: str) -> CiStatus:
         statuses = await self._pages(f"{self._project}/repository/commits/{sha}/statuses")

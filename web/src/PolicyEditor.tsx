@@ -129,6 +129,8 @@ export function PolicyEditor(props: {
       ])}
       {amount("minimum_release_age_days", t("releaseAge"), 0, 90)}
       {amount("scan_interval_hours", t("scanInterval"), 1, 720)}
+      {choice("scan_on_push", t("scanOnPush"), yesNo)}
+      {choice("build_wrappers", t("buildWrappers"), yesNo)}
       {amount("max_open_changes", t("maxOpen"), 1, 50)}
     </div>
   );

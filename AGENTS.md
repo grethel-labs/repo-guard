@@ -14,7 +14,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 ## Things that are easy to get wrong
 
 - **The server never runs foreign code.** Anything that clones a watched repository,
-  installs its dependencies or runs its tests belongs in `runner/`, in the sandbox.
+  installs its dependencies or runs its tests belongs in `runner/`, in the sandbox. Tools
+  of ours that read a foreign checkout run in the cage. No other program is started on one.
 - **Keys never go to the runner beyond one job's credential**, and never into logs. The
   runner's log sender redacts secrets; keep it that way when adding output.
 - **A missing proof is a failure.** A check that could not run, a reviewer that gave no

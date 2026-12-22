@@ -55,21 +55,26 @@ RUN uv sync --frozen --no-dev --no-editable
 # --- the image -----------------------------------------------------------------------
 FROM ${RENOVATE_IMAGE}
 USER root
-# Podman runs the sandboxes of a runner. The user "ubuntu" (12021) of Renovate's image
+# Podman runs the sandboxes of a runner, and bubblewrap the cage around Renovate. The user "ubuntu" (12021) of Renovate's image
 # gets the ids below its own and above it for the containers it starts. The two id-map
 # helpers get one file capability each instead of the setuid bit: so they keep the
 # caller's own user id and work in a container without extra capabilities.
+# The user "nested" (12022) has no such ids: a runner started with --nested is in a
+# container that forbids the helpers (no-new-privileges), and Podman must not try them.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends podman fuse-overlayfs uidmap libcap2-bin \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap podman fuse-overlayfs uidmap libcap2-bin \
     && rm -rf /var/lib/apt/lists/* \
     && chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap \
     && setcap cap_setuid+ep /usr/bin/newuidmap \
     && setcap cap_setgid+ep /usr/bin/newgidmap \
+    && useradd --uid 12022 --gid 0 --create-home nested \
     && printf 'ubuntu:1:12020\nubuntu:12022:53514\n' > /etc/subuid \
     && cp /etc/subuid /etc/subgid \
     && mkdir -p /data /handover /work /var/lib/repo-guard/sandboxes \
-    && chown 12021:0 /data /handover /work /var/lib/repo-guard/sandboxes
-COPY container/containers.conf container/storage.conf /etc/containers/
+    && chown 12021:0 /data /handover /work /var/lib/repo-guard/sandboxes \
+    && chmod 0770 /work /var/lib/repo-guard/sandboxes
+COPY container/containers.conf container/storage.conf container/storage-nested.conf /etc/containers/
 COPY --from=python /opt/repo-guard /opt/repo-guard
 COPY --from=relay /relay /usr/local/libexec/repo-guard/relay
 COPY --from=sbom /out/ /usr/local/bin/

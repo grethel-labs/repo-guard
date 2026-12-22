@@ -154,9 +154,14 @@ def _reviews(s: Snapshot) -> Action | None:
             names = ", ".join(role.value for role in failed)
             return AskHuman(f"no valid verdict from the reviewer for {names}")
         return RunReviews(failed)
-    objections = [
-        s.verdicts[role] for role in roles if s.verdicts[role].kind is VerdictKind.REQUEST_CHANGES
-    ]
+    objecting = tuple(
+        role for role in roles if s.verdicts[role].kind is VerdictKind.REQUEST_CHANGES
+    )
+    objections = [s.verdicts[role] for role in objecting]
+    if objections and s.fixer_stuck and not s.review_retried:
+        # The fixer found nothing to change: the objection may rest on a mistake. The same
+        # reviewers look once more and get the fixer's words; only they can withdraw it.
+        return RunReviews(objecting)
     if objections:
         return _fix(s, "review", "\n\n".join(v.as_feedback() for v in objections))
     return None

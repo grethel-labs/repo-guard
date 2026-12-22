@@ -10,6 +10,7 @@ export type ChangeState =
 export interface Session {
   user: string | null;
   setup_needed: boolean;
+  setup_code_needed: boolean;
   version: string;
 }
 
@@ -102,6 +103,8 @@ export interface Overview {
 export interface Checks {
   image: string;
   install: string[];
+  prepare: string[];
+  registries: string[];
   test: string[];
   extra_hosts: string[];
 }
@@ -119,6 +122,8 @@ export interface Policy {
   minimum_release_age_days: number;
   scan_interval_hours: number;
   max_open_changes: number;
+  scan_on_push: boolean;
+  build_wrappers: boolean;
 }
 
 export interface Repository {
@@ -132,6 +137,7 @@ export interface Repository {
   effective_policy: Policy;
   checks: Checks | null;
   default_branch: string;
+  branches: string[];
   has_ci: boolean;
   last_scan_at: string | null;
   next_scan_at: string | null;
@@ -146,6 +152,7 @@ export interface Vulnerability {
   version: string;
   ecosystem: string;
   file: string;
+  branch: string;
   summary: string;
   severity: string;
   fixed_versions: string[];
@@ -186,14 +193,24 @@ export interface Runner {
   last_seen_at: string | null;
 }
 
+export interface ProvidedModel {
+  available: boolean;
+  url: string;
+  model: string;
+  models: string[];
+  detail: string;
+}
+
 export interface Token {
   id: number;
   name: string;
+  repositories: string[] | null;
 }
 
 export interface Settings {
   default_policy: Partial<Policy>;
   roles: Record<string, number>;
+  provided_model: string;
   osv_url: string;
   osv_ca_pem: string;
   registry_hosts: string[];

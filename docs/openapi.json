@@ -11,6 +11,26 @@
         "title": "AgentRole",
         "type": "string"
       },
+      "Authority": {
+        "additionalProperties": false,
+        "description": "The server's own authority, for the runner beside it.",
+        "properties": {
+          "ca_pem": {
+            "title": "Ca Pem",
+            "type": "string"
+          },
+          "proof": {
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ca_pem",
+          "proof"
+        ],
+        "title": "Authority",
+        "type": "object"
+      },
       "ChatReply": {
         "additionalProperties": false,
         "properties": {
@@ -91,6 +111,32 @@
             "title": "Install",
             "type": "array"
           },
+          "prepare": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Prepare",
+            "type": "array"
+          },
+          "registries": {
+            "default": [],
+            "items": {
+              "enum": [
+                "npm",
+                "pypi",
+                "go",
+                "crates",
+                "maven",
+                "rubygems",
+                "nuget",
+                "packagist"
+              ],
+              "type": "string"
+            },
+            "title": "Registries",
+            "type": "array"
+          },
           "test": {
             "default": [],
             "items": {
@@ -154,6 +200,36 @@
         "title": "Credentials",
         "type": "object"
       },
+      "FirstAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "default": "",
+            "description": "From the server's log",
+            "maxLength": 100,
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "password"
+        ],
+        "title": "FirstAccount",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -170,6 +246,11 @@
       "Hello": {
         "additionalProperties": false,
         "properties": {
+          "checks_only": {
+            "default": false,
+            "title": "Checks Only",
+            "type": "boolean"
+          },
           "version": {
             "default": "",
             "title": "Version",
@@ -366,6 +447,39 @@
         "title": "NewRepository",
         "type": "object"
       },
+      "NewToken": {
+        "additionalProperties": false,
+        "description": "With ``repositories`` the token is a pipeline's: it can ask for checks of these.",
+        "properties": {
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "repositories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repositories"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "NewToken",
+        "type": "object"
+      },
       "PlatformKind": {
         "enum": [
           "github",
@@ -379,6 +493,23 @@
       "RepositoryChange": {
         "additionalProperties": false,
         "properties": {
+          "branches": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "watched besides the default branch",
+            "title": "Branches"
+          },
           "checks": {
             "anyOf": [
               {
@@ -430,6 +561,58 @@
         "title": "Role",
         "type": "string"
       },
+      "RunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "default": "",
+            "description": "default: the default branch",
+            "maxLength": 250,
+            "title": "Base",
+            "type": "string"
+          },
+          "fail_on": {
+            "default": "new",
+            "enum": [
+              "new",
+              "any",
+              "never"
+            ],
+            "title": "Fail On",
+            "type": "string"
+          },
+          "ref": {
+            "default": "",
+            "description": "a branch, a tag or a commit",
+            "maxLength": 250,
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/name, as on the list of repositories",
+            "maxLength": 200,
+            "title": "Repo",
+            "type": "string"
+          },
+          "sha": {
+            "default": "",
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})?$",
+            "title": "Sha",
+            "type": "string"
+          },
+          "status": {
+            "default": false,
+            "description": "also write a status on the commit",
+            "title": "Status",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "title": "RunRequest",
+        "type": "object"
+      },
       "SecretValue": {
         "additionalProperties": false,
         "properties": {
@@ -477,6 +660,12 @@
             "minimum": 0.0,
             "title": "Post Merge Watch Minutes",
             "type": "integer"
+          },
+          "provided_model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Provided Model",
+            "type": "string"
           },
           "registry_hosts": {
             "default": [],
@@ -1054,6 +1243,27 @@
         "summary": "Create Model"
       }
     },
+    "/api/v1/models/provided": {
+      "get": {
+        "description": "The model service the surroundings (OpsTend) provide, and what it offers.",
+        "operationId": "provided_model_api_v1_models_provided_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Provided Model Api V1 Models Provided Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Provided Model"
+      }
+    },
     "/api/v1/models/{model_id}": {
       "delete": {
         "operationId": "delete_model_api_v1_models__model_id__delete",
@@ -1460,6 +1670,187 @@
         "summary": "Delete Runner"
       }
     },
+    "/api/v1/runs": {
+      "post": {
+        "description": "Asks which known vulnerabilities a commit brings in. 201 with the new run, or 200\nwith the one on its way that answers the same question.",
+        "operationId": "start_run_api_v1_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Run Api V1 Runs Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Run",
+        "tags": [
+          "pipelines"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}": {
+      "get": {
+        "description": "Where a run stands. ``conclusion`` is there once ``state`` is ``done``.",
+        "operationId": "read_run_api_v1_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Read Run Api V1 Runs  Run Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Run",
+        "tags": [
+          "pipelines"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/findings": {
+      "get": {
+        "operationId": "read_findings_api_v1_runs__run_id__findings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Read Findings Api V1 Runs  Run Id  Findings Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Findings",
+        "tags": [
+          "pipelines"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/sarif": {
+      "get": {
+        "description": "The findings as SARIF 2.1.0, for the platforms' own views.",
+        "operationId": "read_sarif_api_v1_runs__run_id__sarif_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Read Sarif Api V1 Runs  Run Id  Sarif Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Sarif",
+        "tags": [
+          "pipelines"
+        ]
+      }
+    },
     "/api/v1/session": {
       "get": {
         "description": "Who is signed in, and whether the first account still has to be made.",
@@ -1574,13 +1965,13 @@
     },
     "/api/v1/setup": {
       "post": {
-        "description": "Makes the first account. Works only while there is none.",
+        "description": "Makes the first account. Works only while there is none, and with the setup code.",
         "operationId": "setup_api_v1_setup_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Credentials"
+                "$ref": "#/components/schemas/FirstAccount"
               }
             }
           },
@@ -1632,7 +2023,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Named"
+                "$ref": "#/components/schemas/NewToken"
               }
             }
           },
@@ -1695,6 +2086,25 @@
           }
         },
         "summary": "Delete Token"
+      }
+    },
+    "/runner/v1/authority": {
+      "get": {
+        "description": "The authority and its proof; only on a server with a local runner's token and an\nauthority of its own.",
+        "operationId": "authority_runner_v1_authority_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Authority"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Authority"
       }
     },
     "/runner/v1/claim": {

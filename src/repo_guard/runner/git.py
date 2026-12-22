@@ -20,7 +20,7 @@ from repo_guard.wire import GitCredential
 FETCH_DEPTH = 50
 GIT_SECONDS = 600
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$")
-_SHA = re.compile(r"^[0-9a-f]{7,64}$")
+_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 class GitError(Exception):
@@ -66,6 +66,9 @@ class Git:
     def _environment(self, *, remote: bool) -> dict[str, str]:
         settings = {
             "core.hooksPath": os.devnull,
+            "core.fsmonitor": "false",
+            "submodule.recurse": "false",
+            "fetch.recurseSubmodules": "false",
             "protocol.file.allow": "never",
             "credential.helper": "",
             "advice.detachedHead": "false",
@@ -139,6 +142,27 @@ class Git:
         await self._run(
             "checkout", "--quiet", "--force", "-B", "work", f"refs/remotes/origin/{branch}"
         )
+        return await self.head()
+
+    async def checkout_commit(self, sha: str) -> str:
+        """Fetches one commit, whatever branch it is on, into the checkout."""
+        check_sha(sha)
+        self._tree.mkdir(parents=True, exist_ok=True)
+        self._home.mkdir(parents=True, exist_ok=True)
+        if not self._git_dir.is_dir():
+            await self._run("init", "--quiet", "--initial-branch", "work")
+        await self._run(
+            "fetch",
+            "--quiet",
+            "--depth=1",
+            "--no-tags",
+            "--no-recurse-submodules",
+            self._url,
+            sha,
+            remote=True,
+        )
+        await self._run("checkout", "--quiet", "--force", "--detach", sha)
+        await self._run("clean", "--quiet", "-ffdx")
         return await self.head()
 
     async def head(self) -> str:

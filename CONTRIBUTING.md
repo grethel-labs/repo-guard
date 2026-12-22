@@ -41,6 +41,7 @@ open alert; an alert is fixed in the code, not dismissed.
 | Script | Purpose | Needs |
 | --- | --- | --- |
 | `scripts/e2e.py` | drive a running server through scan, pull request and merge | a platform with a repository, a runner |
+| `scripts/e2e_service.py` | the same with everything it needs, started as OpsTend starts it; `--gguf` for a real model | rootless Podman, the internet |
 | `scripts/stand_in_model.py` | a stand-in for a model, for `e2e.py` without a real one | no |
 | `scripts/export_openapi.py` | write `docs/openapi.json` | no |
 | `scripts/render-diagrams.sh` | render `docs/diagrams/*.puml` | Node 20+, npm |

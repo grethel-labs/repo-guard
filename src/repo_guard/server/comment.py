@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from repo_guard.domain import ChangeState, CheckState, CiState, ReviewerRole, Verdict
 from repo_guard.policy import Policy
 
 MARKER = "<!-- repo-guard -->"
+_MARKDOWN = re.compile(r"[\\`*_\[\]|~!]")
 _STATE_WORDS = {
     ChangeState.WORKING: "working",
     ChangeState.WAITING: "waiting",
@@ -64,7 +66,7 @@ def render_comment(
         lines.append("| Review | off by policy |")
     findings = [
         f"- **{verdict.role.value}**, {finding.severity}"
-        + (f", `{finding.path}:{finding.line}`" if finding.path else "")
+        + (f", {_one_line(finding.path)}:{finding.line}" if finding.path else "")
         + f": {_one_line(finding.text)}"
         for verdict in verdicts.values()
         for finding in verdict.findings
@@ -79,7 +81,11 @@ def render_comment(
     return "\n".join(lines)
 
 
-def _one_line(text: str) -> str:
-    """Text from a model or a log, made safe for a table cell."""
-    flat = " ".join(text.split()).replace("|", "\\|").replace("<", "&lt;")
-    return flat[:300] + ("..." if len(flat) > 300 else "")
+def _one_line(text: str, limit: int = 300) -> str:
+    """Text from a model or a log as plain words: no table cells, no HTML, no code spans,
+    no links or pictures, and no mention that would notify somebody."""
+    flat = " ".join(text.split())
+    flat = flat[:limit] + ("..." if len(flat) > limit else "")
+    flat = flat.replace("&", "&amp;").replace("<", "&lt;").replace("@", "&#64;")
+    flat = _MARKDOWN.sub(r"\\\g<0>", flat)
+    return flat.replace("://", ":&#47;&#47;")

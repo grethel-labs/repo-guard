@@ -39,3 +39,20 @@ def _location(component: dict[str, Any]) -> str:
         if name.startswith("syft:location:") and name.endswith(":path"):
             return str(item.get("value", "")).lstrip("/")
     return ""
+
+
+def slim(document: dict[str, Any]) -> dict[str, Any]:
+    """The parts of a bill of materials that ``packages_from_cyclonedx`` reads.
+
+    A large repository's document has tens of megabytes, most of it licences and hashes.
+    """
+    kept = []
+    for component in _components(document.get("components") or []):
+        if not component.get("purl"):
+            continue
+        location = _location(component)
+        entry: dict[str, Any] = {"type": component.get("type"), "purl": component["purl"]}
+        if location:
+            entry["properties"] = [{"name": "syft:location:0:path", "value": location}]
+        kept.append(entry)
+    return {"bomFormat": "CycloneDX", "components": kept}

@@ -96,6 +96,7 @@ export function Repository(props: { id: number }) {
                   <th>ID</th>
                   <th>{t("package")}</th>
                   <th>{t("version")}</th>
+                  {data.branches.length > 0 && <th>{t("branch")}</th>}
                   <th>{t("fixedIn")}</th>
                   <th>{t("summary")}</th>
                   <th>{t("firstSeen")}</th>
@@ -103,7 +104,7 @@ export function Repository(props: { id: number }) {
               </thead>
               <tbody>
                 {data.vulnerabilities.map((item) => (
-                  <tr key={`${item.id}-${item.package}-${item.version}-${item.file}`}>
+                  <tr key={`${item.branch}-${item.id}-${item.package}-${item.version}-${item.file}`}>
                     <td className="nowrap">
                       {item.url.startsWith("https://") ? (
                         <a href={item.url} target="_blank" rel="noreferrer noopener">
@@ -117,6 +118,7 @@ export function Repository(props: { id: number }) {
                       {item.package} <span className="quiet">{item.ecosystem}</span>
                     </td>
                     <td>{item.version}</td>
+                    {data.branches.length > 0 && <td>{item.branch}</td>}
                     <td>{item.fixed_versions.join(", ") || "-"}</td>
                     <td className="wide">{item.summary}</td>
                     <td className="nowrap">
@@ -135,6 +137,7 @@ export function Repository(props: { id: number }) {
       </Card>
 
       <PolicyCard id={props.id} stored={data.policy} base={base} onSaved={reload} />
+      <BranchesCard id={props.id} stored={data.branches} onSaved={reload} />
       <ChecksCard id={props.id} stored={data.checks} onSaved={reload} />
 
       <Card title={t("jobs")}>
@@ -179,10 +182,47 @@ function PolicyCard(props: { id: number; stored: Partial<Policy>; base: Policy; 
   );
 }
 
+function BranchesCard(props: { id: number; stored: string[]; onSaved: () => void }) {
+  const { t } = useApp();
+  const [text, setText] = useState("");
+  const action = useAction();
+  const stored = props.stored.join("\n");
+  useEffect(() => setText(stored), [stored]);
+
+  const save = () => {
+    void action
+      .run(async () => {
+        await api.patch(`repositories/${props.id}`, { branches: lines(text) });
+        return t("saved");
+      })
+      .then(props.onSaved);
+  };
+  return (
+    <Card title={t("branches")}>
+      <p className="quiet">{t("branchesHint")}</p>
+      <Form onSubmit={save}>
+        <Field label={t("moreBranches")}>
+          <textarea rows={2} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} />
+        </Field>
+        <Result error={action.error} note={action.note} />
+        <div className="row">
+          <button type="submit" disabled={action.busy}>
+            {t("save")}
+          </button>
+        </div>
+      </Form>
+    </Card>
+  );
+}
+
+const REGISTRIES = ["npm", "pypi", "go", "crates", "maven", "rubygems", "nuget", "packagist"];
+
 function ChecksCard(props: { id: number; stored: Checks | null; onSaved: () => void }) {
   const { t } = useApp();
   const [image, setImage] = useState("");
   const [install, setInstall] = useState("");
+  const [prepare, setPrepare] = useState("");
+  const [registries, setRegistries] = useState<string[]>([]);
   const [test, setTest] = useState("");
   const [hosts, setHosts] = useState("");
   const action = useAction();
@@ -192,15 +232,29 @@ function ChecksCard(props: { id: number; stored: Checks | null; onSaved: () => v
     const checks = JSON.parse(stored) as Checks | null;
     setImage(checks?.image ?? "");
     setInstall((checks?.install ?? []).join("\n"));
+    setPrepare((checks?.prepare ?? []).join("\n"));
+    setRegistries(checks?.registries ?? []);
     setTest((checks?.test ?? []).join("\n"));
     setHosts((checks?.extra_hosts ?? []).join("\n"));
   }, [stored]);
+
+  const toggle = (name: string) =>
+    setRegistries(REGISTRIES.filter((item) => registries.includes(item) !== (item === name)));
 
   const save = () => {
     const empty = image.trim() === "" && lines(install).length === 0 && lines(test).length === 0;
     const body = empty
       ? { clear_checks: true }
-      : { checks: { image: image.trim(), install: lines(install), test: lines(test), extra_hosts: lines(hosts) } };
+      : {
+          checks: {
+            image: image.trim(),
+            install: lines(install),
+            prepare: lines(prepare),
+            test: lines(test),
+            extra_hosts: lines(hosts),
+            registries,
+          },
+        };
     void action
       .run(async () => {
         await api.patch(`repositories/${props.id}`, body);
@@ -223,6 +277,9 @@ function ChecksCard(props: { id: number; stored: Checks | null; onSaved: () => v
           <Field label={t("installCommands")}>
             <textarea rows={3} value={install} onChange={(event) => setInstall(event.target.value)} spellCheck={false} />
           </Field>
+          <Field label={t("prepareCommands")}>
+            <textarea rows={3} value={prepare} onChange={(event) => setPrepare(event.target.value)} spellCheck={false} />
+          </Field>
           <Field label={t("testCommands")}>
             <textarea rows={3} value={test} onChange={(event) => setTest(event.target.value)} spellCheck={false} />
           </Field>
@@ -230,6 +287,17 @@ function ChecksCard(props: { id: number; stored: Checks | null; onSaved: () => v
             <textarea rows={3} value={hosts} onChange={(event) => setHosts(event.target.value)} spellCheck={false} />
           </Field>
         </div>
+        <fieldset className="field">
+          <legend className="label">{t("registries")}</legend>
+          <div className="checks">
+            {REGISTRIES.map((name) => (
+              <label key={name} className="check">
+                <input type="checkbox" checked={registries.includes(name)} onChange={() => toggle(name)} />
+                {name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <Result error={action.error} note={action.note} />
         <div className="row">
           <button type="submit" disabled={action.busy}>

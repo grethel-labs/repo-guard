@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from repo_guard.domain import (
     PlatformKind,
 )
 
-SCHEMA_VERSION = 1  # also written by the first statement of _SCHEMA
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 BEGIN;
@@ -102,6 +102,55 @@ CREATE INDEX jobs_state ON jobs (state, id);
 COMMIT;
 """
 
+# One script per step from an older schema; _SCHEMA is the first one and stays as it is,
+# so a new database takes the same way as an old one.
+_MIGRATIONS = {
+    1: """
+BEGIN;
+ALTER TABLE repositories ADD COLUMN branches TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE repositories ADD COLUMN heads TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE changes ADD COLUMN base TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_tokens ADD COLUMN repositories TEXT NOT NULL DEFAULT '';
+ALTER TABLE packages ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings RENAME TO findings_1;
+CREATE TABLE findings (
+    repository_id INTEGER NOT NULL REFERENCES repositories ON DELETE CASCADE,
+    vuln_id TEXT NOT NULL, ecosystem TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+    package_file TEXT NOT NULL, summary TEXT NOT NULL, aliases TEXT NOT NULL,
+    severity TEXT NOT NULL, fixed_versions TEXT NOT NULL, url TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repository_id, branch, vuln_id, ecosystem, name, version, package_file)) STRICT;
+INSERT INTO findings SELECT *, '' FROM findings_1;
+DROP TABLE findings_1;
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    repository_id INTEGER NOT NULL REFERENCES repositories ON DELETE CASCADE,
+    sha TEXT NOT NULL, base TEXT NOT NULL, base_sha TEXT NOT NULL, fail_on TEXT NOT NULL,
+    report_status INTEGER NOT NULL, state TEXT NOT NULL, conclusion TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+    findings TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, finished_at TEXT) STRICT;
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+COMMIT;
+""",
+}
+
+# What can be changed of a row is what these statements write.
+_UPDATE_REPOSITORY = (
+    "UPDATE repositories SET enabled = :enabled, policy = :policy, checks = :checks, "
+    "default_branch = :default_branch, has_ci = :has_ci, last_scan_at = :last_scan_at, "
+    "next_scan_at = :next_scan_at, last_error = :last_error, branches = :branches, "
+    "heads = :heads WHERE id = :id"
+)
+_UPDATE_CHANGE = (
+    "UPDATE changes SET state = :state, reason = :reason, kinds = :kinds, "
+    "upgrades = :upgrades, security = :security, rounds = :rounds, "
+    "tester_done = :tester_done, agent_commits = :agent_commits, "
+    "review_retried = :review_retried, merge_refused = :merge_refused, "
+    "ci_state = :ci_state, ci_summary = :ci_summary, merge_sha = :merge_sha, "
+    "merged_at = :merged_at, post_merge = :post_merge, updated_at = :updated_at "
+    "WHERE id = :id"
+)
+
 MAX_JOB_LOG_CHARS = 2_000_000
 MAX_JOB_ATTEMPTS = 2
 
@@ -115,6 +164,33 @@ class Connection:
     auth: str  # "token" or "github_app"
     secret: bytes
     ca_pem: str
+
+
+@dataclass(frozen=True)
+class ApiToken:
+    id: int
+    name: str
+    repositories: frozenset[str] | None  # None: everything; else a pipeline's token
+
+
+@dataclass(frozen=True)
+class Run:
+    """One check a pipeline asked for: which known vulnerabilities a commit brings in."""
+
+    id: int
+    repository_id: int
+    sha: str
+    base: str  # the branch it was compared with
+    base_sha: str
+    fail_on: str  # "new", "any" or "never"
+    report_status: bool
+    state: str  # "queued", "done" or "error"
+    conclusion: str  # "pass" or "fail" once it is done
+    summary: str
+    error: str
+    findings: tuple[dict[str, Any], ...]
+    created_at: datetime
+    finished_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -142,6 +218,8 @@ class Repository:
     last_scan_at: datetime | None
     next_scan_at: datetime | None
     last_error: str
+    branches: tuple[str, ...] = ()  # watched besides the default branch
+    heads: dict[str, str] = field(default_factory=dict)  # the commits seen at the last look
 
 
 @dataclass(frozen=True)
@@ -171,6 +249,7 @@ class Change:
     post_merge: str
     created_at: datetime
     updated_at: datetime
+    base: str = ""  # the branch it goes into
 
 
 @dataclass(frozen=True)
@@ -257,6 +336,9 @@ class Store:
             self._db.executescript(_SCHEMA)
         row = self._db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         found = int(row["value"])
+        while found in _MIGRATIONS:
+            self._db.executescript(_MIGRATIONS[found])
+            found += 1
         if found != SCHEMA_VERSION:
             raise RuntimeError(
                 f"the database has schema {found}; this version reads {SCHEMA_VERSION}"
@@ -324,22 +406,32 @@ class Store:
     def delete_session(self, token_hash: str) -> None:
         self._db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
 
-    def create_api_token(self, name: str, token_hash: str) -> int:
+    def create_api_token(
+        self, name: str, token_hash: str, repositories: Iterable[str] | None = None
+    ) -> int:
+        """``repositories`` makes it a pipeline's token: it can check these and no more."""
+        scope = "" if repositories is None else json.dumps(sorted(repositories))
         cursor = self._db.execute(
-            "INSERT INTO api_tokens (name, token_hash, created_at) VALUES (?, ?, ?)",
-            (name, token_hash, self._now()),
+            "INSERT INTO api_tokens (name, token_hash, created_at, repositories) "
+            "VALUES (?, ?, ?, ?)",
+            (name, token_hash, self._now(), scope),
         )
         return int(cursor.lastrowid or 0)
 
-    def api_token_exists(self, token_hash: str) -> bool:
+    def api_token(self, token_hash: str) -> ApiToken | None:
         row = self._db.execute(
-            "SELECT 1 FROM api_tokens WHERE token_hash = ?", (token_hash,)
+            "SELECT * FROM api_tokens WHERE token_hash = ?", (token_hash,)
         ).fetchone()
-        return row is not None
+        return None if row is None else self._api_token(row)
 
-    def api_tokens(self) -> list[tuple[int, str]]:
-        rows = self._db.execute("SELECT id, name FROM api_tokens ORDER BY name").fetchall()
-        return [(row["id"], row["name"]) for row in rows]
+    def api_tokens(self) -> list[ApiToken]:
+        rows = self._db.execute("SELECT * FROM api_tokens ORDER BY name").fetchall()
+        return [self._api_token(row) for row in rows]
+
+    @staticmethod
+    def _api_token(row: sqlite3.Row) -> ApiToken:
+        scope = row["repositories"]
+        return ApiToken(row["id"], row["name"], frozenset(json.loads(scope)) if scope else None)
 
     def delete_api_token(self, token_id: int) -> None:
         self._db.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
@@ -479,13 +571,17 @@ class Store:
         ).fetchall()
         return [self._repository(row) for row in rows]
 
-    _REPOSITORY_FIELDS = frozenset(
-        {"enabled", "policy", "checks", "secret", "default_branch", "has_ci", "last_scan_at"}
-        | {"next_scan_at", "last_error"}
-    )
-
     def update_repository(self, repository_id: int, **fields: Any) -> None:
-        self._update("repositories", self._REPOSITORY_FIELDS, repository_id, fields)
+        """Changes the named columns and leaves the others as they are."""
+        row = self._db.execute(
+            "SELECT * FROM repositories WHERE id = ?", (repository_id,)
+        ).fetchone()
+        if row is None:
+            return
+        self._db.execute(
+            _UPDATE_REPOSITORY,
+            _changed(row, fields, _UPDATE_REPOSITORY),
+        )
 
     def delete_repository(self, repository_id: int) -> None:
         self._db.execute("DELETE FROM repositories WHERE id = ?", (repository_id,))
@@ -505,27 +601,21 @@ class Store:
             last_scan_at=_moment(row["last_scan_at"]),
             next_scan_at=_moment(row["next_scan_at"]),
             last_error=row["last_error"],
+            branches=tuple(json.loads(row["branches"])),
+            heads=json.loads(row["heads"]),
         )
-
-    def _update(
-        self, table: str, allowed: frozenset[str], row_id: int, fields: dict[str, Any]
-    ) -> None:
-        unknown = set(fields) - allowed
-        if unknown:
-            raise KeyError(f"{table} has no field {sorted(unknown)}")
-        if not fields:
-            return
-        # Column names come from the allow-lists in this file, never from input.
-        assignments = ", ".join(f"{name} = ?" for name in fields)
-        values = [_column(value) for value in fields.values()]
-        self._db.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*values, row_id))  # noqa: S608
 
     # --- inventory and findings -----------------------------------------------------
 
     def replace_inventory(
-        self, repository_id: int, packages: Iterable[Package], findings: Iterable[Finding]
+        self,
+        repository_id: int,
+        packages: Iterable[Package],
+        findings: Iterable[Finding],
+        branch: str = "",
     ) -> None:
-        """Stores what a scan found. A finding seen before keeps the day it was first seen."""
+        """Stores what a scan found on one branch ("": the default branch). A finding seen
+        before keeps the day it was first seen."""
         now = self._now()
         with self._transaction():
             seen = {
@@ -533,13 +623,13 @@ class Store:
                     "first_seen_at"
                 ]
                 for r in self._db.execute(
-                    "SELECT * FROM findings WHERE repository_id = ?", (repository_id,)
+                    "SELECT * FROM findings WHERE repository_id = ? AND branch = ?",
+                    (repository_id, branch),
                 )
             }
-            self._db.execute("DELETE FROM packages WHERE repository_id = ?", (repository_id,))
-            self._db.execute("DELETE FROM findings WHERE repository_id = ?", (repository_id,))
+            self._forget_branch(repository_id, branch)
             self._db.executemany(
-                "INSERT INTO packages VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO packages VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         repository_id,
@@ -549,6 +639,7 @@ class Store:
                         p.manager,
                         p.package_file,
                         p.dep_type,
+                        branch,
                     )
                     for p in packages
                 ],
@@ -557,7 +648,7 @@ class Store:
                 p = f.package
                 key = (f.vuln_id, p.ecosystem, p.name, p.version, p.package_file)
                 self._db.execute(
-                    "INSERT OR IGNORE INTO findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         repository_id,
                         *key,
@@ -567,8 +658,26 @@ class Store:
                         json.dumps(f.fixed_versions),
                         f.url,
                         seen.get(key, now),
+                        branch,
                     ),
                 )
+
+    def _forget_branch(self, repository_id: int, branch: str) -> None:
+        values = (repository_id, branch)
+        self._db.execute("DELETE FROM packages WHERE repository_id = ? AND branch = ?", values)
+        self._db.execute("DELETE FROM findings WHERE repository_id = ? AND branch = ?", values)
+
+    def keep_branches(self, repository_id: int, branches: Iterable[str]) -> None:
+        """Forgets the inventory of branches that are no longer watched."""
+        kept = {"", *branches}
+        rows = self._db.execute(
+            "SELECT DISTINCT branch FROM packages WHERE repository_id = ? "
+            "UNION SELECT DISTINCT branch FROM findings WHERE repository_id = ?",
+            (repository_id, repository_id),
+        ).fetchall()
+        for row in rows:
+            if row["branch"] not in kept:
+                self._forget_branch(repository_id, row["branch"])
 
     def packages(self, repository_id: int) -> list[Package]:
         rows = self._db.execute(
@@ -588,8 +697,9 @@ class Store:
         ]
 
     def findings(self, repository_id: int) -> list[tuple[Finding, datetime]]:
+        """The findings of every watched branch; ``Finding.branch`` says which."""
         rows = self._db.execute(
-            "SELECT * FROM findings WHERE repository_id = ? ORDER BY name, vuln_id",
+            "SELECT * FROM findings WHERE repository_id = ? ORDER BY branch, name, vuln_id",
             (repository_id,),
         ).fetchall()
         return [
@@ -604,6 +714,7 @@ class Store:
                     severity=r["severity"],
                     fixed_versions=tuple(json.loads(r["fixed_versions"])),
                     url=r["url"],
+                    branch=r["branch"],
                 ),
                 from_text(r["first_seen_at"]),
             )
@@ -616,10 +727,92 @@ class Store:
         ).fetchall()
         return {row["repository_id"]: row["n"] for row in rows}
 
+    # --- checks for pipelines -------------------------------------------------------
+
+    def create_run(
+        self,
+        repository_id: int,
+        *,
+        sha: str,
+        base: str,
+        base_sha: str,
+        fail_on: str,
+        report_status: bool,
+    ) -> int:
+        cursor = self._db.execute(
+            "INSERT INTO runs (repository_id, sha, base, base_sha, fail_on, report_status, state, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+            (repository_id, sha, base, base_sha, fail_on, int(report_status), self._now()),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def run(self, run_id: int) -> Run | None:
+        row = self._db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return None if row is None else self._run(row)
+
+    def open_run(self, repository_id: int, sha: str, base_sha: str, fail_on: str) -> Run | None:
+        """The run that already answers the same question, if one is on its way."""
+        row = self._db.execute(
+            "SELECT * FROM runs WHERE repository_id = ? AND sha = ? AND base_sha = ? "
+            "AND fail_on = ? AND state = 'queued'",
+            (repository_id, sha, base_sha, fail_on),
+        ).fetchone()
+        return None if row is None else self._run(row)
+
+    def finish_run(
+        self,
+        run_id: int,
+        *,
+        conclusion: str = "",
+        summary: str = "",
+        error: str = "",
+        findings: Iterable[dict[str, Any]] = (),
+    ) -> None:
+        self._db.execute(
+            "UPDATE runs SET state = ?, conclusion = ?, summary = ?, error = ?, findings = ?, "
+            "finished_at = ? WHERE id = ?",
+            (
+                "error" if error else "done",
+                conclusion,
+                summary,
+                error,
+                json.dumps(list(findings)),
+                self._now(),
+                run_id,
+            ),
+        )
+
+    @staticmethod
+    def _run(row: sqlite3.Row) -> Run:
+        return Run(
+            id=row["id"],
+            repository_id=row["repository_id"],
+            sha=row["sha"],
+            base=row["base"],
+            base_sha=row["base_sha"],
+            fail_on=row["fail_on"],
+            report_status=bool(row["report_status"]),
+            state=row["state"],
+            conclusion=row["conclusion"],
+            summary=row["summary"],
+            error=row["error"],
+            findings=tuple(json.loads(row["findings"])),
+            created_at=from_text(row["created_at"]),
+            finished_at=_moment(row["finished_at"]),
+        )
+
     # --- changes and facts ----------------------------------------------------------
 
     def upsert_change(
-        self, repository_id: int, number: int, *, branch: str, title: str, url: str, head_sha: str
+        self,
+        repository_id: int,
+        number: int,
+        *,
+        branch: str,
+        title: str,
+        url: str,
+        head_sha: str,
+        base: str = "",
     ) -> Change:
         """Records a pull request. A new head resets everything that belonged to the old one."""
         now = self._now()
@@ -656,6 +849,11 @@ class Store:
                 )
             elif row["title"] != title:
                 self._db.execute("UPDATE changes SET title = ? WHERE id = ?", (title, row["id"]))
+            if base:
+                self._db.execute(
+                    "UPDATE changes SET base = ? WHERE repository_id = ? AND number = ?",
+                    (base, repository_id, number),
+                )
         found = self.change_by_number(repository_id, number)
         assert found is not None
         return found
@@ -673,19 +871,12 @@ class Store:
     def changes(
         self, repository_id: int | None = None, states: Iterable[ChangeState] | None = None
     ) -> list[Change]:
-        clauses: list[str] = []
-        values: list[int | str] = []
-        if repository_id is not None:
-            clauses.append("repository_id = ?")
-            values.append(repository_id)
-        if states is not None:
-            wanted = [state.value for state in states]
-            clauses.append(f"state IN ({', '.join('?' for _ in wanted)})")
-            values.extend(wanted)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        wanted = None if states is None else json.dumps([state.value for state in states])
         rows = self._db.execute(
-            f"SELECT * FROM changes {where} ORDER BY updated_at DESC, id DESC",  # noqa: S608
-            values,
+            "SELECT * FROM changes WHERE (:repository IS NULL OR repository_id = :repository) "
+            "AND (:states IS NULL OR state IN (SELECT value FROM json_each(:states))) "
+            "ORDER BY updated_at DESC, id DESC",
+            {"repository": repository_id, "states": wanted},
         ).fetchall()
         return [self._change(row) for row in rows]
 
@@ -693,15 +884,15 @@ class Store:
         rows = self._db.execute("SELECT * FROM changes WHERE post_merge = 'watching'").fetchall()
         return [self._change(row) for row in rows]
 
-    _CHANGE_FIELDS = frozenset(
-        {"state", "reason", "kinds", "upgrades", "security", "rounds", "tester_done"}
-        | {"agent_commits", "review_retried", "merge_refused", "ci_state", "ci_summary"}
-        | {"merge_sha", "merged_at", "post_merge", "title"}
-    )
-
     def update_change(self, change_id: int, **fields: Any) -> None:
-        self._update("changes", self._CHANGE_FIELDS, change_id, {**fields})
-        self._db.execute("UPDATE changes SET updated_at = ? WHERE id = ?", (self._now(), change_id))
+        """Changes the named columns and leaves the others as they are."""
+        row = self._db.execute("SELECT * FROM changes WHERE id = ?", (change_id,)).fetchone()
+        if row is None:
+            return
+        self._db.execute(
+            _UPDATE_CHANGE,
+            _changed(row, {**fields, "updated_at": self._now()}, _UPDATE_CHANGE),
+        )
 
     @staticmethod
     def _change(row: sqlite3.Row) -> Change:
@@ -731,6 +922,7 @@ class Store:
             post_merge=row["post_merge"],
             created_at=from_text(row["created_at"]),
             updated_at=from_text(row["updated_at"]),
+            base=row["base"],
         )
 
     def set_fact(
@@ -778,15 +970,11 @@ class Store:
     def events(
         self, *, change_id: int | None = None, repository_id: int | None = None, limit: int = 200
     ) -> list[Event]:
-        if change_id is not None:
-            clause, value = "change_id = ?", change_id
-        elif repository_id is not None:
-            clause, value = "repository_id = ?", repository_id
-        else:
-            clause, value = "1 = ?", 1
         rows = self._db.execute(
-            f"SELECT * FROM events WHERE {clause} ORDER BY id DESC LIMIT ?",  # noqa: S608
-            (value, limit),
+            "SELECT * FROM events WHERE (:change IS NULL OR change_id = :change) "
+            "AND (:repository IS NULL OR repository_id = :repository) "
+            "ORDER BY id DESC LIMIT :limit",
+            {"change": change_id, "repository": repository_id, "limit": limit},
         ).fetchall()
         return [
             Event(
@@ -824,14 +1012,14 @@ class Store:
         )
         return int(cursor.lastrowid or 0)
 
-    def claim(self, runner_id: int) -> Job | None:
+    def claim(self, runner_id: int, *, checks_only: bool = False) -> Job | None:
         """Hands the oldest waiting job to a runner. No two runners get the same job."""
         now = self._now()
         row = self._db.execute(
             "UPDATE jobs SET state = 'running', runner_id = ?, claimed_at = ?, heartbeat_at = ?, "
             "attempts = attempts + 1 WHERE id = (SELECT id FROM jobs WHERE state = 'queued' "
-            "ORDER BY id LIMIT 1) AND state = 'queued' RETURNING *",
-            (runner_id, now, now),
+            "AND (? = 0 OR kind = ?) ORDER BY id LIMIT 1) AND state = 'queued' RETURNING *",
+            (runner_id, now, now, int(checks_only), JobKind.CHECK.value),
         ).fetchone()
         return None if row is None else self._job(row)
 
@@ -909,26 +1097,22 @@ class Store:
     def active_jobs(
         self, *, repository_id: int | None = None, change_id: int | None = None
     ) -> list[Job]:
-        column = "repository_id" if change_id is None else "change_id"
         rows = self._db.execute(
-            f"SELECT * FROM jobs WHERE {column} = ? AND state IN ('queued', 'running') "  # noqa: S608
-            "ORDER BY id",
-            (repository_id if change_id is None else change_id,),
+            "SELECT * FROM jobs WHERE state IN ('queued', 'running') "
+            "AND (:change IS NULL OR change_id = :change) "
+            "AND (:repository IS NULL OR repository_id = :repository) ORDER BY id",
+            {"change": change_id, "repository": repository_id},
         ).fetchall()
         return [self._job(row) for row in rows]
 
     def jobs(
         self, *, repository_id: int | None = None, change_id: int | None = None, limit: int = 50
     ) -> list[Job]:
-        if change_id is not None:
-            clause, value = "change_id = ?", change_id
-        elif repository_id is not None:
-            clause, value = "repository_id = ?", repository_id
-        else:
-            clause, value = "1 = ?", 1
         rows = self._db.execute(
-            f"SELECT * FROM jobs WHERE {clause} ORDER BY id DESC LIMIT ?",  # noqa: S608
-            (value, limit),
+            "SELECT * FROM jobs WHERE (:change IS NULL OR change_id = :change) "
+            "AND (:repository IS NULL OR repository_id = :repository) "
+            "ORDER BY id DESC LIMIT :limit",
+            {"change": change_id, "repository": repository_id, "limit": limit},
         ).fetchall()
         return [self._job(row) for row in rows]
 
@@ -949,6 +1133,14 @@ class Store:
             result=json.loads(row["result"]),
             log=row["log"],
         )
+
+
+def _changed(row: sqlite3.Row, fields: dict[str, Any], statement: str) -> dict[str, Any]:
+    """A row with some columns replaced; a name the statement does not write is a mistake."""
+    unknown = [name for name in fields if f"{name} = :{name}" not in statement]
+    if unknown or "id" in fields:
+        raise KeyError(f"these columns cannot be changed: {unknown or ['id']}")
+    return dict(row) | {name: _column(value) for name, value in fields.items()}
 
 
 def _column(value: Any) -> Any:

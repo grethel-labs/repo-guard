@@ -23,7 +23,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The attempts of the install step may take 15 minutes, the tests up to 10.
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: web
@@ -86,37 +87,62 @@ jobs:
             *) exit 1 ;;
           esac
           # A step that waits on the network gets its own time limit and is tried again, so
-          # one stuck download costs minutes and not the job's 20 (and the merge queue's
-          # place). Only preparation is tried again, never a test. `timeout` cannot stop the
-          # `apt-get` that `playwright install` starts as root: it lives on and keeps the
-          # package lock, so on the runner it is stopped before the next attempt, and a
-          # half-finished installation is finished. What was already downloaded stays, and
-          # `playwright install` fetches again only what is missing.
+          # one stuck download costs minutes and not the job's limit (and the merge queue's
+          # place). Only preparation is tried again, never a test. Three attempts, and more
+          # (up to the given number) only while the last one still downloaded something; all
+          # attempts together have 15 minutes. `timeout` cannot stop the `apt-get` that
+          # `playwright install` starts as root: it lives on and keeps the package lock, so
+          # on the runner it is stopped before the next attempt, a half-finished
+          # installation is finished, and the next attempt no longer asks the Azure mirror
+          # (archive.ubuntu.com, already in the runner's list, takes over; apt checks
+          # signatures as before). What was already downloaded stays.
+          downloaded() {
+            sudo du -sbc "${ARCHIVES:-/var/cache/apt/archives}" "$HOME/.cache/ms-playwright" 2>/dev/null |
+              awk 'END { print $1 + 0 }'
+          }
+          mirrors() {
+            grep -oE '//[^/[:space:]]+' "${MIRRORS:-/etc/apt/apt-mirrors.txt}" 2>/dev/null |
+              tr -d / | paste -sd ' ' -
+          }
           retry() {
-            local limit=$1 attempts=$2 attempt=1 code
+            local limit=$1 most=$2 attempt=1 code start=$SECONDS began before after left used packages=
             shift 2
+            case " $* " in *" --with-deps "*) packages=yes ;; esac
             while :; do
+              before=0
+              [ -z "$packages" ] || before=$(downloaded)
+              began=$SECONDS
+              left=$(( ${BUDGET:-900} - (SECONDS - start) ))
               code=0
-              timeout -k 10 "$limit" "$@" || code=$?
+              timeout -k 10 "$(( left < limit ? (left > 0 ? left : 1) : limit ))" "$@" || code=$?
+              after=0
+              [ -z "$packages" ] || after=$(downloaded)
+              [ -z "$packages" ] || echo "Attempt $attempt of $most: mirrors $(mirrors), +$(( (after - before) / 1000000 )) MB, $(( SECONDS - began )) s, exit code $code."
               [ "$code" -eq 0 ] && return 0
-              echo "::warning::Attempt $attempt of $attempts of '$*' failed or ran into its limit of $limit seconds (exit code $code)."
-              if [ "$attempt" -ge "$attempts" ]; then
-                echo "::error::'$*' failed in $attempts attempts."
+              echo "::warning::Attempt $attempt of $most of '$*' failed or ran into its limit (exit code $code)."
+              used=$(( SECONDS - start ))
+              if [ "$attempt" -ge "$most" ] || [ "$used" -ge "${BUDGET:-900}" ] ||
+                { [ "$attempt" -ge 3 ] && [ "$after" -le "$before" ]; }; then
+                echo "::error::'$*' failed in $attempt attempts."
                 return "$code"
               fi
-              if [ "${GITHUB_ACTIONS:-}" = true ]; then
+              if [ -n "$packages" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
                 sudo pkill -x apt-get || true
                 for _ in $(seq "${LOCK_WAIT:-60}"); do
                   sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || break
                   sleep 1
                 done
+                sudo dpkg --configure -a || true
+                list="${MIRRORS:-/etc/apt/apt-mirrors.txt}"
+                if grep -q '//archive\.ubuntu\.com' "$list" 2>/dev/null; then
+                  sudo sed -i '/azure\.archive\.ubuntu\.com/d' "$list"
+                fi
               fi
-              sudo dpkg --configure -a || true
               sleep "${RETRY_PAUSE:-5}"
               attempt=$((attempt + 1))
             done
           }
-          retry 240 3 npx playwright install --with-deps "${args[@]}" &
+          retry 240 6 npx playwright install --with-deps "${args[@]}" &
           install_pid=$!
           npm run build &
           build_pid=$!

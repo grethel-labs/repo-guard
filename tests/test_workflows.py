@@ -146,22 +146,40 @@ def retry_function(tmp_path: Path) -> Path:
     """The `retry` function of the browser step, written to a file that can be sourced."""
     steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
     run = next(s["run"] for s in steps if s.get("name", "").startswith("Install browser"))
-    start = run.index("retry() {")
-    end = run.index("\n}\n", start) + len("\n}\n")
+    start = run.index("downloaded() {")
+    end = run.index("\n}\n", run.index("retry() {")) + len("\n}\n")
     path = tmp_path / "retry.sh"
     path.write_text(run[start:end])
     return path
 
 
 def run_retry(
-    tmp_path: Path, script: str, before: str = "sudo() { :; };", ci: str = "true"
+    tmp_path: Path,
+    script: str,
+    *,
+    before: str = "sudo() { :; };",
+    ci: str = "true",
+    call: str = "retry 2 3",
+    args: str = "",
+    budget: int = 900,
 ) -> tuple[subprocess.CompletedProcess[str], int]:
     snippet = (
         f"n=$(($(cat {tmp_path}/n 2>/dev/null || echo 0) + 1)); echo $n > {tmp_path}/n; {script}"
     )
-    script = f"{before} . {retry_function(tmp_path)}; RETRY_PAUSE=0; retry 2 3 sh -c '{snippet}'"
+    script = (
+        f"{before} . {retry_function(tmp_path)}; RETRY_PAUSE=0; {call} sh -c '{snippet}' {args}"
+    )
+    env = {
+        **os.environ,
+        "GITHUB_ACTIONS": ci,
+        "LOCK_WAIT": "5",
+        "HOME": str(tmp_path),
+        "ARCHIVES": str(tmp_path / "archives"),
+        "MIRRORS": str(tmp_path / "mirrors.txt"),
+        "BUDGET": str(budget),
+    }
     done = subprocess.run(
-        ["bash", "-c", script], env={**os.environ, "GITHUB_ACTIONS": ci, "LOCK_WAIT": "5"},
+        ["bash", "-c", script], env=env,
         capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
     return done, int((tmp_path / "n").read_text())
@@ -197,7 +215,7 @@ def left_over_installation(tmp_path: Path, ci: str) -> tuple[int, int, bool]:
         f"fuser() {{ ! flock -n {lock} true; }};"
     )
     try:
-        done, runs = run_retry(tmp_path, attempt, before=stubs, ci=ci)
+        done, runs = run_retry(tmp_path, attempt, before=stubs, ci=ci, args="--with-deps")
     finally:
         if pid.exists():
             with contextlib.suppress(ProcessLookupError):
@@ -217,6 +235,71 @@ def test_outside_ci_no_process_is_stopped(tmp_path: Path) -> None:
     assert left_over_installation(tmp_path, ci="") == (100, 3, False)
 
 
+REAL_SUDO = 'sudo() { "$@"; }; dpkg() { :; }; pkill() { :; }; fuser() { return 1; };'
+MIRRORS = """http://azure.archive.ubuntu.com/ubuntu/	priority:1
+https://archive.ubuntu.com/ubuntu/	priority:2
+https://security.ubuntu.com/ubuntu/	priority:3
+"""
+GROWS = "mkdir -p $ARCHIVES; head -c 2000000 /dev/zero >> $ARCHIVES/part; exit 100"
+
+
+def browser(tmp_path: Path, script: str, **options: Any) -> tuple[str, int, int]:
+    (tmp_path / "mirrors.txt").write_text(MIRRORS)
+    done, runs = run_retry(
+        tmp_path, script, before=REAL_SUDO, call="retry 2 6", args="--with-deps", **options
+    )
+    return done.stdout, done.returncode, runs
+
+
+def test_a_download_that_moves_on_is_tried_up_to_six_times(tmp_path: Path) -> None:
+    out, code, runs = browser(tmp_path, GROWS)
+    assert (code, runs) == (100, 6), out
+
+
+def test_a_download_that_stands_still_stops_after_three_attempts(tmp_path: Path) -> None:
+    out, code, runs = browser(tmp_path, "exit 100")
+    assert (code, runs) == (100, 3), out
+
+
+def test_the_attempts_stop_when_their_time_is_used_up(tmp_path: Path) -> None:
+    out, code, runs = browser(tmp_path, "sleep 30", budget=1)
+    assert runs == 1, out
+    assert code != 0, out
+
+
+def test_from_the_second_attempt_the_slow_mirror_is_left_out_and_each_one_reports(
+    tmp_path: Path,
+) -> None:
+    out, _, _ = browser(tmp_path, GROWS)
+    assert "Attempt 1 of 6: mirrors azure.archive.ubuntu.com archive.ubuntu.com" in out
+    assert "Attempt 2 of 6: mirrors archive.ubuntu.com security.ubuntu.com, +2 MB" in out
+    assert "azure" not in (tmp_path / "mirrors.txt").read_text()
+
+
+def test_the_only_mirror_is_never_taken_away(tmp_path: Path) -> None:
+    only = "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+    (tmp_path / "mirrors.txt").write_text(only)
+    run_retry(tmp_path, "exit 100", before=REAL_SUDO, args="--with-deps")
+    assert (tmp_path / "mirrors.txt").read_text() == only
+
+
+def test_a_failed_sync_leaves_the_package_installation_beside_it_alone(tmp_path: Path) -> None:
+    stubs = f'sudo() {{ echo "$@" >> {tmp_path}/asked; }};'
+    run_retry(tmp_path, "exit 7", before=stubs)
+    assert not (tmp_path / "asked").exists()
+
+
+def test_apt_keeps_checking_signatures_and_uses_no_other_mirror() -> None:
+    steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
+    text = "".join(s.get("run", "") for s in steps)
+    assert "allow-unauthenticated" not in text.lower()
+    assert "trusted=yes" not in text.lower()
+
+
+def test_the_browser_job_has_time_for_the_attempts_and_the_tests() -> None:
+    assert workflow("playwright.yml")["jobs"]["test"]["timeout-minutes"] == "25"
+
+
 def test_only_preparation_is_tried_again_not_the_tests() -> None:
     steps = workflow("playwright.yml")["jobs"]["test"]["steps"]
     for step in steps:
@@ -224,4 +307,4 @@ def test_only_preparation_is_tried_again_not_the_tests() -> None:
         if "test:e2e" in run:
             assert "retry" not in run
         if "playwright install" in run:
-            assert "retry 240 3 npx playwright install" in run
+            assert "retry 240 6 npx playwright install" in run

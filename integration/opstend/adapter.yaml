@@ -15,6 +15,7 @@ uses:
   - {slot: vulnerability-data, service: server}
   - {slot: ai-model, service: server, scope: local}
 
+web: {service: server, port: 8446, https: true}
 services:
   - name: server
     image: ghcr.io/grethel-labs/repo-guard:0.1.0

@@ -31,6 +31,7 @@ def render_comment(
     own_tests_reason: str,
     ci_required: bool,
     ci: CiState,
+    required: CiState = CiState.NONE,
     verdicts: Mapping[ReviewerRole, Verdict],
     rounds: int,
 ) -> str:
@@ -55,6 +56,8 @@ def render_comment(
         lines.append(f"| Pipeline of the repository | {ci.value} |")
     else:
         lines.append("| Pipeline of the repository | not required |")
+    if required is not CiState.NONE:
+        lines.append(f"| Required checks | {required.value} |")
     if policy.review == "agents":
         for role in policy.reviewers:
             verdict = verdicts.get(role)

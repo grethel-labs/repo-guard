@@ -46,6 +46,7 @@ from repo_guard.pipeline.decide import (
     Snapshot,
     Wait,
     decide,
+    required_state,
 )
 from repo_guard.platforms.base import (
     ChangedFile,
@@ -568,8 +569,9 @@ class Pipeline:
         policy = self._state.policy(repository)
         files = await platform.changed_files(change.number)
         ci = CiStatus()
-        if policy.require_ci != "never":
+        if policy.require_ci != "never" or policy.required_checks:
             ci = await platform.ci_status(change.head_sha)
+        required, required_summary = required_state(policy.required_checks, ci)
         ci_required = policy.require_ci == "always" or (
             policy.require_ci == "when-present" and (repository.has_ci or bool(ci.checks))
         )
@@ -597,6 +599,8 @@ class Pipeline:
             ci=ci.state,
             ci_summary=ci.summary(),
             ci_waited_out=waited > timedelta(minutes=self._state.settings().ci_wait_minutes),
+            required=required,
+            required_summary=required_summary,
             verdicts=_verdicts(facts),
             review_retried=change.review_retried,
             models=self._state.roles_with_models(),
@@ -720,7 +724,17 @@ class Pipeline:
                 {"role": verdict.role.value, "sha": sha},
             )
 
+    async def _unmet(self, platform: Platform, policy: Policy, sha: str) -> str:
+        """The required checks of ``sha`` that are not met right now; "" when all are."""
+        if not policy.required_checks:
+            return ""
+        return required_state(policy.required_checks, await platform.ci_status(sha))[1]
+
     async def _merge(self, platform: Platform, change: Change, policy: Policy, sha: str) -> bool:
+        # Looked at again: a check can be run anew after the step read it.
+        if unmet := await self._unmet(platform, policy, sha):
+            self._set(change, ChangeState.WAITING, f"a required check changed: {unmet}"[:500])
+            return False
         result = await platform.merge(change.number, sha, policy.merge_method)
         if result.merged:
             self._merged(change, result.sha, "merged by repo-guard", watch=True)
@@ -739,9 +753,10 @@ class Pipeline:
         repository = self._repository(change.repository_id)
         platform = self._state.platform(repository)
         try:
-            result = await platform.merge(
-                change.number, change.head_sha, self._state.policy(repository).merge_method
-            )
+            policy = self._state.policy(repository)
+            if unmet := await self._unmet(platform, policy, change.head_sha):
+                return f"a required check is not met: {unmet}"
+            result = await platform.merge(change.number, change.head_sha, policy.merge_method)
         finally:
             await platform.aclose()
         if not result.merged:
@@ -873,6 +888,7 @@ class Pipeline:
             own_tests_reason=_detail(facts, OWN_TESTS, "reason"),
             ci_required=snapshot.ci_required,
             ci=snapshot.ci,
+            required=snapshot.required,
             verdicts=_verdicts(facts),
             rounds=change.rounds,
         )

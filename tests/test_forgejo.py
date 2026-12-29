@@ -170,3 +170,10 @@ async def test_the_factory_builds_each_kind() -> None:
         build_platform(
             PlatformKind.GITLAB, "https://x.example", "a/b", auth="github_app", secret="{}"
         )
+
+
+async def test_ci_checks_name_the_account_that_set_them(http: FakeHttp, forgejo: Forgejo) -> None:
+    status = {"context": "scan", "status": "warning", "target_url": "u"}
+    http.on("GET", f"{REPO}/commits/abc/statuses", [{**status, "creator": {"login": "scanner"}}])
+    (check,) = (await forgejo.ci_status("abc")).checks
+    assert (check.app, check.outcome) == ("scanner", "warning")

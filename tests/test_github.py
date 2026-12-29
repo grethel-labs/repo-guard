@@ -265,3 +265,17 @@ async def test_a_github_app_gets_a_token_for_this_repository_only(http: FakeHttp
 def test_token_and_app_exclude_each_other() -> None:
     with pytest.raises(ValueError, match="either"):
         GitHub("https://api.github.com", "acme/app")
+
+
+async def test_ci_checks_say_who_made_them_and_how_they_ended(
+    http: FakeHttp, github: GitHub
+) -> None:
+    run = {"name": "scan", "status": "completed", "conclusion": "neutral", "html_url": "u"}
+    ci_routes(
+        http,
+        [{**run, "app": {"slug": "scanner"}}],
+        [{"context": "scan", "state": "success", "target_url": ""}],
+    )
+    checks = (await github.ci_status("abc")).checks
+    # A commit status names no app, so it can never stand in for an app's check.
+    assert [(c.app, c.outcome) for c in checks] == [("scanner", "neutral"), ("", "success")]

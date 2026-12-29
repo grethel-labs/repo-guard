@@ -54,6 +54,10 @@ class CiCheck:
     name: str
     state: CiState
     url: str = ""
+    # Who made it, as far as the platform can tell: the app's slug on GitHub, the account
+    # that set the status elsewhere. "" when nobody is named.
+    app: str = ""
+    outcome: str = ""  # the platform's own word, so that "skipped" is not taken for success
 
 
 @dataclass(frozen=True)

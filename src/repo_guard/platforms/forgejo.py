@@ -113,7 +113,13 @@ class Forgejo:
             latest.setdefault(status["context"], status)
         return CiStatus(
             tuple(
-                CiCheck(context, _ci_state(status["status"]), status.get("target_url") or "")
+                CiCheck(
+                    context,
+                    _ci_state(status["status"]),
+                    status.get("target_url") or "",
+                    app=(status.get("creator") or {}).get("login") or "",
+                    outcome=status["status"],
+                )
                 for context, status in latest.items()
             )
         )

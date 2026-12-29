@@ -185,3 +185,14 @@ async def test_merge_refused_for_another_reason(http: FakeHttp, gitlab: GitLab) 
     assert not result.merged
     assert not result.head_moved
     assert "405" in result.message
+
+
+async def test_ci_checks_name_the_account_that_set_them(http: FakeHttp, gitlab: GitLab) -> None:
+    job = {"name": "scan", "status": "skipped", "allow_failure": False, "target_url": "u"}
+    http.on(
+        "GET",
+        f"{PROJECT}/repository/commits/abc/statuses",
+        [{**job, "author": {"username": "scanner"}}],
+    )
+    (check,) = (await gitlab.ci_status("abc")).checks
+    assert (check.app, check.outcome) == ("scanner", "skipped")

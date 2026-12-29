@@ -94,6 +94,42 @@ export function PolicyEditor(props: {
     );
   };
 
+  const checks = () => {
+    const own = value.required_checks;
+    const shown = own ?? base.required_checks;
+    const change = (index: number, field: "name" | "app", text: string) =>
+      set(
+        "required_checks",
+        shown.map((item, at) => (at === index ? { ...item, [field]: text } : item)),
+      );
+    return (
+      <fieldset className="field">
+        <legend className="label">{t("requiredChecks")}</legend>
+        {shown.map((item, index) => (
+          // Rows have no identity of their own; they are only added and removed.
+          <div className="checks" key={index}>
+            <input aria-label={t("checkName")} placeholder={t("checkName")} value={item.name} onChange={(event) => change(index, "name", event.target.value)} />
+            <input aria-label={t("checkApp")} placeholder={t("checkApp")} value={item.app} onChange={(event) => change(index, "app", event.target.value)} />
+            <button type="button" className="plain" onClick={() => set("required_checks", shown.filter((_, at) => at !== index))}>
+              {t("remove")}
+            </button>
+          </div>
+        ))}
+        <div className="checks">
+          <button type="button" className="plain" onClick={() => set("required_checks", [...shown, { name: "", app: "" }])}>
+            {t("add")}
+          </button>
+          {own !== undefined && (
+            <button type="button" className="plain" onClick={() => set("required_checks", undefined)}>
+              {t("default")}
+            </button>
+          )}
+        </div>
+        <span className="hint">{t("requiredChecksHint")}</span>
+      </fieldset>
+    );
+  };
+
   const yesNo: [string, string][] = [
     ["true", t("yes")],
     ["false", t("no")],
@@ -118,6 +154,7 @@ export function PolicyEditor(props: {
         ["when-present", t("ciWhenPresent")],
         ["never", t("ciNever")],
       ])}
+      {checks()}
       {choice("ci_files", t("ciFiles"), [
         ["human", t("ciFilesHuman")],
         ["auto", t("ciFilesAuto")],

@@ -74,6 +74,15 @@ def is_ci_file(path: str) -> bool:
     return False
 
 
+class RequiredCheck(BaseModel):
+    """A check that has to succeed, and who has to have made it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    app: str = Field(min_length=1, max_length=100)
+
+
 class Policy(BaseModel):
     """What repo-guard may do in one repository. The defaults are the documented ones."""
 
@@ -93,6 +102,7 @@ class Policy(BaseModel):
     write_tests: bool = True
     require_ci: Literal["always", "when-present", "never"] = "when-present"
     ci_files: Literal["human", "auto"] = "human"
+    required_checks: tuple[RequiredCheck, ...] = Field(default=(), max_length=20)
     merge_method: Literal["merge", "squash", "rebase"] = "squash"
     minimum_release_age_days: int = Field(default=3, ge=0, le=90)
     scan_interval_hours: int = Field(default=6, ge=1, le=24 * 30)

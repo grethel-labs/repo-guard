@@ -23,6 +23,7 @@ from repo_guard.platforms.base import (
     CiCheck,
     CiStatus,
     Credential,
+    IncompleteListError,
     MergeResult,
     PlatformError,
     PullRequest,
@@ -120,21 +121,31 @@ class GitHub:
     async def _get(self, path: str, **kwargs: Any) -> Any:
         return await self._api.get(path, headers=await self._auth(), **kwargs)
 
-    async def _pages(self, path: str, items_key: str = "", **query: str) -> list[dict[str, Any]]:
-        """Follows ``Link: rel="next"``. Some lists are wrapped in an object."""
+    async def _pages(
+        self, path: str, items_key: str = "", partial: bool = False, **query: str
+    ) -> list[dict[str, Any]]:
+        """Follows ``Link: rel="next"``. Some lists are wrapped in an object, which says
+        how many there are. ``partial`` accepts the first pages of a list that goes on."""
         items: list[dict[str, Any]] = []
         url: str = path
         params: dict[str, Any] | None = {**query, "per_page": 100}
+        total = 0
+        following = None
         for _ in range(MAX_PAGES):
             response = await self._api.request(
                 "GET", url, params=params, headers=await self._auth()
             )
             body = response.json()
             items.extend(body[items_key] if items_key else body)
+            total = body.get("total_count", 0) if items_key else 0
             following = _NEXT_LINK.search(response.headers.get("link", ""))
             if not following:
                 break
             url, params = following[1], None  # the link carries its own query
+        if not partial and (following or total > len(items)):
+            raise IncompleteListError(
+                0, f"{path.rsplit('/', 1)[-1]}: more than {len(items)} entries"
+            )
         return items
 
     async def repository(self) -> RepositoryInfo:
@@ -222,7 +233,7 @@ class GitHub:
         )
 
     async def upsert_comment(self, number: int, marker: str, body: str) -> None:
-        comments = await self._pages(f"{self._repo}/issues/{number}/comments")
+        comments = await self._pages(f"{self._repo}/issues/{number}/comments", partial=True)
         existing = next((c for c in comments if marker in (c.get("body") or "")), None)
         if existing is None:
             await self._api.post(

@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from fake_http import FakeHttp
 from repo_guard.domain import CiState, PrState
-from repo_guard.platforms.base import PlatformError
+from repo_guard.platforms.base import IncompleteListError, PlatformError
 from repo_guard.platforms.github import AppAuth, GitHub
 
 REPO = "/repos/acme/app"
@@ -279,3 +279,23 @@ async def test_ci_checks_say_who_made_them_and_how_they_ended(
     checks = (await github.ci_status("abc")).checks
     # A commit status names no app, so it can never stand in for an app's check.
     assert [(c.app, c.outcome) for c in checks] == [("scanner", "neutral"), ("", "success")]
+
+
+async def test_a_list_that_goes_on_past_the_limit_is_not_cut_off(
+    http: FakeHttp, github: GitHub
+) -> None:
+    link = '<https://api.github.com/repos/acme/app/pulls/7/files?page=2>; rel="next"'
+    one = {"filename": "a", "status": "modified"}
+    http.on("GET", f"{REPO}/pulls/7/files", [one], headers={"link": link})
+    with pytest.raises(IncompleteListError):
+        await github.changed_files(7)
+
+
+async def test_fewer_check_runs_than_there_are_is_not_a_result(
+    http: FakeHttp, github: GitHub
+) -> None:
+    run = {"name": "test", "status": "completed", "conclusion": "success", "html_url": "u"}
+    http.on("GET", f"{REPO}/commits/abc/check-runs", {"total_count": 2, "check_runs": [run]})
+    http.on("GET", f"{REPO}/commits/abc/statuses", [])
+    with pytest.raises(IncompleteListError):
+        await github.ci_status("abc")

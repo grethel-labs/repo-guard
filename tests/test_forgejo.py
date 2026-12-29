@@ -4,6 +4,7 @@ import pytest
 
 from fake_http import FakeHttp
 from repo_guard.domain import CiState, PlatformKind, PrState
+from repo_guard.platforms.base import IncompleteListError, PlatformError
 from repo_guard.platforms.diff import split_diff
 from repo_guard.platforms.factory import build_platform
 from repo_guard.platforms.forgejo import Forgejo
@@ -62,7 +63,7 @@ def test_split_diff_gives_one_patch_per_file() -> None:
 async def test_open_changes(http: FakeHttp, forgejo: Forgejo) -> None:
     fork = pull(9)
     fork["head"] = {"ref": "repo-guard/x", "sha": "x", "repo": {"full_name": "mallory/app"}}
-    http.on("GET", f"{REPO}/pulls", [pull(7), pull(8, ref="feature"), fork])
+    http.on_list(f"{REPO}/pulls", [pull(7), pull(8, ref="feature"), fork])
     changes = await forgejo.open_changes("repo-guard/")
     assert [c.number for c in changes] == [7]
     assert http.requests[0].headers["authorization"] == "token t0ken"
@@ -84,17 +85,20 @@ async def test_pull_request_states(http: FakeHttp, forgejo: Forgejo) -> None:
         ([], CiState.NONE),
         ([("ci/test", "pending")], CiState.PENDING),
         ([("ci/test", "success"), ("ci/lint", "failure")], CiState.FAILURE),
-        ([("ci/test", "success"), ("ci/test", "failure")], CiState.SUCCESS),  # newest first
+        ([("ci/test", "success"), ("ci/test", "failure")], CiState.FAILURE),  # the newer one
+        ([("ci/test", "pending"), ("ci/test", "success")], CiState.SUCCESS),
         ([("ci/test", "error")], CiState.FAILURE),
     ],
 )
 async def test_ci(
     http: FakeHttp, forgejo: Forgejo, statuses: list[tuple[str, str]], expected: CiState
 ) -> None:
-    http.on(
-        "GET",
+    http.on_list(
         f"{REPO}/commits/abc/statuses",
-        [{"context": c, "status": s, "target_url": "u"} for c, s in statuses],
+        [
+            {"id": number, "context": c, "status": s, "target_url": "u"}
+            for number, (c, s) in enumerate(statuses, 1)
+        ],
     )
     assert (await forgejo.ci_status("abc")).state is expected
 
@@ -102,8 +106,7 @@ async def test_ci(
 async def test_changed_files_take_their_patch_from_the_diff(
     http: FakeHttp, forgejo: Forgejo
 ) -> None:
-    http.on(
-        "GET",
+    http.on_list(
         f"{REPO}/pulls/7/files",
         [
             {"filename": "package.json", "status": "changed", "additions": 1, "deletions": 1},
@@ -152,7 +155,7 @@ async def test_merge_refused_for_a_conflict_is_not_a_moved_head(
 
 
 async def test_comment(http: FakeHttp, forgejo: Forgejo) -> None:
-    http.on("GET", f"{REPO}/issues/7/comments", [{"id": 4, "body": "<!-- rg --> one"}])
+    http.on_list(f"{REPO}/issues/7/comments", [{"id": 4, "body": "<!-- rg --> one"}])
     http.on("PATCH", f"{REPO}/issues/comments/4", {"id": 4})
     await forgejo.upsert_comment(7, "<!-- rg -->", "<!-- rg --> two")
     assert http.sent_json("PATCH", f"{REPO}/issues/comments/4") == {"body": "<!-- rg --> two"}
@@ -173,7 +176,52 @@ async def test_the_factory_builds_each_kind() -> None:
 
 
 async def test_ci_checks_name_the_account_that_set_them(http: FakeHttp, forgejo: Forgejo) -> None:
-    status = {"context": "scan", "status": "warning", "target_url": "u"}
-    http.on("GET", f"{REPO}/commits/abc/statuses", [{**status, "creator": {"login": "scanner"}}])
+    status = {"id": 1, "context": "scan", "status": "warning", "target_url": "u"}
+    http.on_list(f"{REPO}/commits/abc/statuses", [{**status, "creator": {"login": "scanner"}}])
     (check,) = (await forgejo.ci_status("abc")).checks
     assert (check.app, check.outcome) == ("scanner", "warning")
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+async def test_the_newest_status_counts_whatever_the_order(
+    http: FakeHttp, forgejo: Forgejo, newest_first: bool
+) -> None:
+    listed = [
+        {"id": 7, "context": "scan", "status": "success", "target_url": "u"},
+        {"id": 8, "context": "scan", "status": "failure", "target_url": "u"},
+    ]
+    http.on_list(f"{REPO}/commits/abc/statuses", listed[::-1] if newest_first else listed)
+    assert (await forgejo.ci_status("abc")).state is CiState.FAILURE
+
+
+@pytest.mark.parametrize("page_size", [50, 30], ids=["pages", "a server with smaller pages"])
+async def test_a_newer_status_on_a_later_page_is_read(
+    http: FakeHttp, forgejo: Forgejo, page_size: int
+) -> None:
+    old = [
+        {"id": n, "context": "scan", "status": "success", "target_url": "u"} for n in range(1, 61)
+    ]
+    newer = {"id": 61, "context": "scan", "status": "failure", "target_url": "u"}
+    http.on_list(f"{REPO}/commits/abc/statuses", [*old, newer], page_size)
+    assert (await forgejo.ci_status("abc")).state is CiState.FAILURE
+
+
+async def test_more_statuses_than_are_read_is_an_error_not_a_result(
+    http: FakeHttp, forgejo: Forgejo
+) -> None:
+    status = {"context": "scan", "status": "success", "target_url": "u"}
+    http.on_list(f"{REPO}/commits/abc/statuses", [{"id": n, **status} for n in range(1, 1102)])
+    with pytest.raises(PlatformError, match="more than"):
+        await forgejo.ci_status("abc")
+
+
+async def test_more_changed_files_than_are_read_are_not_cut_off(
+    http: FakeHttp, forgejo: Forgejo
+) -> None:
+    item = {"status": "changed", "additions": 1, "deletions": 1}
+    http.on_list(f"{REPO}/pulls/7/files", [{"filename": f"f{n}", **item} for n in range(1001)])
+    http.on("GET", f"{REPO}/pulls/7.diff", "")
+    with pytest.raises(IncompleteListError):
+        await forgejo.changed_files(7)
+    http.on_list(f"{REPO}/pulls/7/files", [{"filename": f"f{n}", **item} for n in range(120)], 30)
+    assert len(await forgejo.changed_files(7)) == 120

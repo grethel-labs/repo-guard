@@ -77,6 +77,11 @@ values win.
 | `build_wrappers` | no | Renovate may run the repository's Gradle wrapper |
 | `max_open_changes` | 5 | open pull requests at one time |
 
+### Changes too large to read
+
+A list of changed files or of check results that the platform does not give in full is
+not used. The change is left to a person, whatever the policy says.
+
 ### Required checks
 
 A required check is met only when the named app's check of that name succeeded on the

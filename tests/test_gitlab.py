@@ -4,6 +4,7 @@ import pytest
 
 from fake_http import FakeHttp
 from repo_guard.domain import CiState, PrState
+from repo_guard.platforms.base import IncompleteListError
 from repo_guard.platforms.gitlab import GitLab
 
 PROJECT = "/api/v4/projects/acme%2Ftools%2Fapp"
@@ -126,6 +127,7 @@ async def test_changed_files_count_lines(http: FakeHttp, gitlab: GitLab) -> None
             {"new_path": "b.txt", "diff": "@@ -0,0 +1 @@\n+x\n", "new_file": True},
         ],
     )
+    http.on("GET", f"{PROJECT}/merge_requests/7", {"changes_count": "2"})
     first, second = await gitlab.changed_files(7)
     assert (first.additions, first.deletions, first.status) == (1, 1, "modified")
     assert second.status == "added"
@@ -196,3 +198,22 @@ async def test_ci_checks_name_the_account_that_set_them(http: FakeHttp, gitlab: 
     )
     (check,) = (await gitlab.ci_status("abc")).checks
     assert (check.app, check.outcome) == ("scanner", "skipped")
+
+
+@pytest.mark.parametrize("count", ["3", "1000+"])
+async def test_fewer_diffs_than_changed_files_is_not_a_result(
+    http: FakeHttp, gitlab: GitLab, count: str
+) -> None:
+    diffs = [{"new_path": "a", "diff": ""}, {"new_path": "b", "diff": ""}]
+    http.on("GET", f"{PROJECT}/merge_requests/7/diffs", diffs)
+    http.on("GET", f"{PROJECT}/merge_requests/7", {"changes_count": count})
+    with pytest.raises(IncompleteListError):
+        await gitlab.changed_files(7)
+
+
+async def test_a_list_that_goes_on_past_the_limit_is_not_cut_off(
+    http: FakeHttp, gitlab: GitLab
+) -> None:
+    http.on("GET", f"{PROJECT}/repository/commits/abc/statuses", [], headers={"x-next-page": "2"})
+    with pytest.raises(IncompleteListError):
+        await gitlab.ci_status("abc")

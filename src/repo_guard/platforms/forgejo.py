@@ -16,6 +16,7 @@ from repo_guard.platforms.base import (
     CiCheck,
     CiStatus,
     Credential,
+    IncompleteListError,
     MergeResult,
     PlatformError,
     PullRequest,
@@ -54,15 +55,20 @@ class Forgejo:
     async def credential(self) -> Credential:
         return Credential("repo-guard", self._token)
 
-    async def _pages(self, path: str, **query: str) -> list[dict[str, Any]]:
-        """Asks page after page until one comes back short."""
+    async def _pages(self, path: str, partial: bool = False, **query: str) -> list[dict[str, Any]]:
+        """Asks page after page until one is empty: a server may send fewer than asked
+        for. ``partial`` accepts the first pages of a list that goes on."""
         items: list[dict[str, Any]] = []
-        for page in range(1, MAX_PAGES + 1):
+        for page in range(1, MAX_PAGES + 2):
             batch = await self._api.get(path, params={**query, "limit": PAGE_SIZE, "page": page})
-            items.extend(batch)
-            if len(batch) < PAGE_SIZE:
+            if not batch:
+                return items
+            if len(items) + len(batch) > MAX_PAGES * PAGE_SIZE:
                 break
-        return items
+            items.extend(batch)
+        if partial:
+            return items
+        raise IncompleteListError(0, f"{path.rsplit('/', 1)[-1]}: more than {len(items)} entries")
 
     async def repository(self) -> RepositoryInfo:
         body = await self._api.get(self._repo)
@@ -109,8 +115,9 @@ class Forgejo:
     async def ci_status(self, sha: str) -> CiStatus:
         statuses = await self._pages(f"{self._repo}/commits/{sha}/statuses")
         latest: dict[str, dict[str, Any]] = {}
-        for status in statuses:  # newest first; the first of a context is the current one
-            latest.setdefault(status["context"], status)
+        # The highest number of a context is the current one; the order of the list varies.
+        for status in sorted(statuses, key=lambda item: item["id"]):
+            latest[status["context"]] = status
         return CiStatus(
             tuple(
                 CiCheck(

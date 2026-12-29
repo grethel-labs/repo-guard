@@ -89,6 +89,11 @@ const en = {
   ciAlways: "always",
   ciWhenPresent: "when there is one",
   ciNever: "never",
+  requiredChecks: "Checks that have to succeed",
+  requiredChecksHint:
+    "Only a success of the named app on the merged commit counts. On Forgejo and GitLab, name the account that sets the status.",
+  checkName: "Name of the check",
+  checkApp: "App or account",
   ciFiles: "Changes to pipeline files",
   ciFilesHuman: "a person merges",
   ciFilesAuto: "as the policy says",
@@ -271,6 +276,11 @@ const de: Record<Key, string> = {
   ciAlways: "immer",
   ciWhenPresent: "wenn es eine gibt",
   ciNever: "nie",
+  requiredChecks: "Prüfungen, die bestehen müssen",
+  requiredChecksHint:
+    "Nur ein Erfolg der genannten App auf dem zusammengeführten Commit zählt. Bei Forgejo und GitLab: das Konto, das den Status setzt.",
+  checkName: "Name der Prüfung",
+  checkApp: "App oder Konto",
   ciFiles: "Änderungen an Pipeline-Dateien",
   ciFilesHuman: "eine Person mergt",
   ciFilesAuto: "wie die Richtlinie sagt",

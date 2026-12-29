@@ -20,7 +20,8 @@ from repo_guard.domain import (
     Verdict,
     VerdictKind,
 )
-from repo_guard.policy import Policy, allows_automerge
+from repo_guard.platforms.base import CiStatus
+from repo_guard.policy import Policy, RequiredCheck, allows_automerge
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,8 @@ class Snapshot:
     ci: CiState = CiState.NONE
     ci_summary: str = ""
     ci_waited_out: bool = False
+    required: CiState = CiState.NONE  # of the policy's required checks; NONE: there are none
+    required_summary: str = ""
     verdicts: Mapping[ReviewerRole, Verdict] = field(default_factory=dict)
     review_retried: bool = False
     models: frozenset[AgentRole] = frozenset()
@@ -125,6 +128,13 @@ def decide(s: Snapshot) -> Action:
                 return AskHuman("CI gave no result for this commit in time")
             return Wait("CI has not finished")
 
+    if s.required is CiState.FAILURE:
+        return AskHuman(f"a required check did not succeed: {s.required_summary}")
+    if s.required is CiState.PENDING:
+        if s.ci_waited_out:
+            return AskHuman(f"a required check gave no result in time: {s.required_summary}")
+        return Wait(f"waiting for a required check: {s.required_summary}")
+
     if s.policy.review == "agents":
         reviewed = _reviews(s)
         if reviewed is not None:
@@ -136,6 +146,32 @@ def decide(s: Snapshot) -> Action:
     if not gate.allowed:
         return AskHuman(gate.reason, ready=True)
     return Merge(s.head_sha)
+
+
+def required_state(required: tuple[RequiredCheck, ...], ci: CiStatus) -> tuple[CiState, str]:
+    """What the checks of one commit say about the required ones, and which are not met.
+
+    Only the expected app's checks count, and of those only a success. No result is
+    "pending", so it never passes.
+    """
+    states: set[CiState] = set()
+    unmet: list[str] = []
+    for wanted in required:
+        label = f"{wanted.name} ({wanted.app})"
+        found = [c for c in ci.checks if (c.name, c.app) == (wanted.name, wanted.app)]
+        bad = [c for c in found if c.state is not CiState.PENDING and c.outcome != "success"]
+        if bad:
+            states.add(CiState.FAILURE)
+            unmet.append(f"{label}: {bad[0].outcome or bad[0].state.value}")
+        elif not found or any(c.state is CiState.PENDING for c in found):
+            states.add(CiState.PENDING)
+            unmet.append(f"{label}: {'not finished' if found else 'no result'}")
+        else:
+            states.add(CiState.SUCCESS)
+    for state in (CiState.FAILURE, CiState.PENDING, CiState.SUCCESS):
+        if state in states:
+            return state, ", ".join(unmet)
+    return CiState.NONE, ""
 
 
 def _reviews(s: Snapshot) -> Action | None:

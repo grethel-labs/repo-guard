@@ -68,6 +68,7 @@ values win.
 | `own_tests` | `required` | `required`: own tests in the sandbox must pass; `off`: not run |
 | `write_tests` | yes | run the tester once per change |
 | `require_ci` | `when-present` | `always`, `when-present` or `never` |
+| `required_checks` | none | checks that have to succeed, each as `name` and `app`, see below |
 | `ci_files` | `human` | a change touching CI definitions needs a person; `auto` follows the other settings |
 | `merge_method` | `squash` | `merge`, `squash`, `rebase` |
 | `minimum_release_age_days` | 3 | waiting time for new releases; updates that fix a known vulnerability skip it |
@@ -75,6 +76,19 @@ values win.
 | `scan_on_push` | yes | look again soon after a watched branch moved (at most every 30 minutes) |
 | `build_wrappers` | no | Renovate may run the repository's Gradle wrapper |
 | `max_open_changes` | 5 | open pull requests at one time |
+
+### Required checks
+
+A required check is met only when the named app's check of that name succeeded on the
+commit that is merged. No result, a result still running, `skipped` and `neutral` do not
+count, and it is looked at once more right before the merge, also when a person merges.
+It applies whatever `require_ci` says. A check that did not succeed, or that gives no
+result within the CI waiting time, is left to a person.
+
+`app` is the app's slug on GitHub (`github-actions` for workflows); a commit status
+there names no app and does not count. Forgejo and GitLab know no apps: give the account
+that sets the status. Anyone who may change a workflow of the repository may also change
+what a workflow's check does, so keep `ci_files` on `human`.
 
 Without a model for a role that a change needs, the change waits for a person, with the
 reason in the web app and in the comment on the pull request.

@@ -118,6 +118,7 @@ export interface Policy {
   write_tests: boolean;
   require_ci: "always" | "when-present" | "never";
   ci_files: "human" | "auto";
+  required_checks: { name: string; app: string }[];
   merge_method: "merge" | "squash" | "rebase";
   minimum_release_age_days: number;
   scan_interval_hours: number;

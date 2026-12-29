@@ -113,7 +113,15 @@ class GitLab:
         for status in statuses:
             state = _ci_state(status["status"], bool(status.get("allow_failure")))
             if state is not None:
-                checks.append(CiCheck(status["name"], state, status.get("target_url") or ""))
+                checks.append(
+                    CiCheck(
+                        status["name"],
+                        state,
+                        status.get("target_url") or "",
+                        app=(status.get("author") or {}).get("username") or "",
+                        outcome=status["status"],
+                    )
+                )
         return CiStatus(tuple(checks))
 
     async def changed_files(self, number: int) -> list[ChangedFile]:

@@ -179,13 +179,25 @@ class GitHub:
         runs = await self._pages(f"{self._repo}/commits/{sha}/check-runs", "check_runs")
         statuses = await self._pages(f"{self._repo}/commits/{sha}/statuses")
         checks = [
-            CiCheck(run["name"], _check_run_state(run), run.get("html_url") or "") for run in runs
+            CiCheck(
+                run["name"],
+                _check_run_state(run),
+                run.get("html_url") or "",
+                app=(run.get("app") or {}).get("slug") or "",
+                outcome=run.get("conclusion") or "",
+            )
+            for run in runs
         ]
         latest: dict[str, dict[str, Any]] = {}
         for status in statuses:  # newest first; the first of a context is the current one
             latest.setdefault(status["context"], status)
         checks += [
-            CiCheck(context, _status_state(status["state"]), status.get("target_url") or "")
+            CiCheck(
+                context,
+                _status_state(status["state"]),
+                status.get("target_url") or "",
+                outcome=status["state"],
+            )
             for context, status in latest.items()
         ]
         return CiStatus(tuple(checks))

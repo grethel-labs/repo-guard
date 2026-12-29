@@ -51,6 +51,7 @@ from repo_guard.pipeline.decide import (
 from repo_guard.platforms.base import (
     ChangedFile,
     CiStatus,
+    IncompleteListError,
     Platform,
     PlatformError,
     PullRequest,
@@ -567,10 +568,14 @@ class Pipeline:
             self._soon[change.id] = now + LOOK_AGAIN
             return False
         policy = self._state.policy(repository)
-        files = await platform.changed_files(change.number)
         ci = CiStatus()
-        if policy.require_ci != "never" or policy.required_checks:
-            ci = await platform.ci_status(change.head_sha)
+        try:
+            files = await platform.changed_files(change.number)
+            if policy.require_ci != "never" or policy.required_checks:
+                ci = await platform.ci_status(change.head_sha)
+        except IncompleteListError as error:
+            self._set(change, ChangeState.NEEDS_HUMAN, f"not everything can be read: {error}"[:500])
+            return False
         required, required_summary = required_state(policy.required_checks, ci)
         ci_required = policy.require_ci == "always" or (
             policy.require_ci == "when-present" and (repository.has_ci or bool(ci.checks))
@@ -754,7 +759,11 @@ class Pipeline:
         platform = self._state.platform(repository)
         try:
             policy = self._state.policy(repository)
-            if unmet := await self._unmet(platform, policy, change.head_sha):
+            try:
+                unmet = await self._unmet(platform, policy, change.head_sha)
+            except OUTSIDE_ERRORS as error:
+                return f"the required checks could not be read: {error}"
+            if unmet:
                 return f"a required check is not met: {unmet}"
             result = await platform.merge(change.number, change.head_sha, policy.merge_method)
         finally:

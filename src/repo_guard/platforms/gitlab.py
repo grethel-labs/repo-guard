@@ -16,6 +16,7 @@ from repo_guard.platforms.base import (
     CiCheck,
     CiStatus,
     Credential,
+    IncompleteListError,
     MergeResult,
     PlatformError,
     PullRequest,
@@ -54,7 +55,7 @@ class GitLab:
     async def credential(self) -> Credential:
         return Credential("oauth2", self._token)
 
-    async def _pages(self, path: str, **query: str) -> list[dict[str, Any]]:
+    async def _pages(self, path: str, partial: bool = False, **query: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         page = "1"
         for _ in range(MAX_PAGES):
@@ -65,6 +66,10 @@ class GitLab:
             page = response.headers.get("x-next-page", "")
             if not page:
                 break
+        if page and not partial:
+            raise IncompleteListError(
+                0, f"{path.rsplit('/', 1)[-1]}: more than {len(items)} entries"
+            )
         return items
 
     async def repository(self) -> RepositoryInfo:
@@ -126,6 +131,11 @@ class GitLab:
 
     async def changed_files(self, number: int) -> list[ChangedFile]:
         diffs = await self._pages(f"{self._project}/merge_requests/{number}/diffs")
+        # The instance's diff limits cut the list short; the request knows the real count.
+        request = await self._api.get(f"{self._project}/merge_requests/{number}")
+        count = str(request.get("changes_count") or "")
+        if count.endswith("+") or (count.isdigit() and int(count) > len(diffs)):
+            raise IncompleteListError(0, f"the change has {count} files, {len(diffs)} are given")
         files = []
         for item in diffs:
             patch = item.get("diff") or ""
@@ -140,7 +150,7 @@ class GitLab:
 
     async def upsert_comment(self, number: int, marker: str, body: str) -> None:
         notes_path = f"{self._project}/merge_requests/{number}/notes"
-        notes = await self._pages(notes_path)
+        notes = await self._pages(notes_path, partial=True)
         existing = next((n for n in notes if marker in (n.get("body") or "")), None)
         if existing is None:
             await self._api.post(notes_path, json={"body": body})

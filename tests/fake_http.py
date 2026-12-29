@@ -29,6 +29,15 @@ class FakeHttp:
         else:
             self.routes[(method, path)] = httpx.Response(status, json=body, **kwargs)
 
+    def on_list(self, path: str, items: list[Any], page_size: int = 50) -> None:
+        """A list in pages by ``?page=``, empty past its end, as Forgejo answers."""
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            start = (int(request.url.params.get("page", "1")) - 1) * page_size
+            return httpx.Response(200, json=items[start : start + page_size])
+
+        self.on_call("GET", path, answer)
+
     def on_call(
         self, method: str, path: str, answer: Callable[[httpx.Request], httpx.Response]
     ) -> None:

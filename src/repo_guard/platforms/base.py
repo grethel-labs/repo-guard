@@ -49,6 +49,10 @@ class PullRequest:
     merge_sha: str = ""
 
 
+class IncompleteListError(PlatformError):
+    """A list is longer than what is read or given. Nothing is decided on a part of it."""
+
+
 @dataclass(frozen=True)
 class CiCheck:
     name: str
